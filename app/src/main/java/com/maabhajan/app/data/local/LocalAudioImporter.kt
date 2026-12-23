@@ -38,7 +38,7 @@ object LocalAudioImporter {
                     .takeIf { it in setOf("mp3", "m4a", "aac", "ogg", "opus", "webm", "wav", "flac") }
                     ?: "mp3"
 
-                val id = stableIdFor(rawName, sizeHint)
+                val id = stableIdFor(rawName, sizeHint, if (sizeHint <= 0L) uri.toString() else "")
                 val dest = File(libraryStore.audioDir, "$id.$ext")
                 val part = File(libraryStore.audioDir, "$id.$ext.part")
 
@@ -46,28 +46,31 @@ object LocalAudioImporter {
                     return@runCatching // Skip duplicate already in library
                 }
 
-                var copiedBytes = 0L
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(part).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            copiedBytes += read
-                            if (copiedBytes > MAX_IMPORT_BYTES) {
-                                part.delete()
-                                return@runCatching
+                try {
+                    var copiedBytes = 0L
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(part).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                copiedBytes += read
+                                if (copiedBytes > MAX_IMPORT_BYTES) {
+                                    return@runCatching
+                                }
+                                output.write(buffer, 0, read)
                             }
-                            output.write(buffer, 0, read)
+                            output.fd.sync()
                         }
-                        output.fd.sync()
-                    }
-                } ?: return@runCatching
+                    } ?: return@runCatching
 
-                if (dest.exists()) dest.delete()
-                if (!part.renameTo(dest)) {
-                    part.copyTo(dest, overwrite = true)
-                    part.delete()
+                    if (dest.exists()) dest.delete()
+                    if (!part.renameTo(dest)) {
+                        part.copyTo(dest, overwrite = true)
+                        part.delete()
+                    }
+                } finally {
+                    if (part.exists()) runCatching { part.delete() }
                 }
 
                 val durationSec = extractDurationSeconds(dest)
@@ -117,9 +120,9 @@ object LocalAudioImporter {
         }
     }
 
-    private fun stableIdFor(name: String, size: Long): String {
+    private fun stableIdFor(name: String, size: Long, salt: String = ""): String {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$name|$size".toByteArray(Charsets.UTF_8))
+            .digest("$name|$size|$salt".toByteArray(Charsets.UTF_8))
         return "imp_" + digest.take(6).joinToString("") { "%02x".format(it) }
     }
 }

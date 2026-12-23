@@ -531,7 +531,7 @@ object YouTubeExtractor {
         val lowerT = title.lowercase()
 
         // Filter extreme durations: songs are not 1-hour loops or 15-second status clips
-        if (durationSec > 900L && !lowerQ.contains("hour") && !lowerQ.contains("mix") && !lowerQ.contains("compilation")) return true
+        if (durationSec > 10_800L) return true
         if (durationSec in 1L..34L && !lowerQ.contains("intro") && !lowerQ.contains("skit")) return true
 
         val noisePatterns = listOf(
@@ -683,7 +683,8 @@ object YouTubeExtractor {
         keepDiagnostics: Boolean = false,
         targetClient: String? = null,
         forceFresh: Boolean = false,
-        recordBreaker: Boolean = true
+        recordBreaker: Boolean = true,
+        progressiveOnly: Boolean = false
     ): ResolvedStream? = withContext(Dispatchers.IO) {
         if (!keepDiagnostics) {
             lastDiagnostics = ""
@@ -706,6 +707,7 @@ object YouTubeExtractor {
                 DefaultResolverChain.instance.resolve(
                     videoId = videoId,
                     skipFailed = skipClients.isNotEmpty(),
+                    progressiveOnly = progressiveOnly,
                     recordBreaker = recordBreaker,
                     forceFreshPlayer = forceFresh
                 )

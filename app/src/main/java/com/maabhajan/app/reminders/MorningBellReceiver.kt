@@ -13,7 +13,7 @@ import com.maabhajan.app.data.model.AppLanguage
 
 class MorningBellReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        val store = BhajanLibraryStore(context)
+        val store = ((context.applicationContext as? MaaBhajanApp)?.libraryStore ?: BhajanLibraryStore(context))
         val prefs = store.prefs.value
         val isHindi = prefs.language == AppLanguage.HINDI
 

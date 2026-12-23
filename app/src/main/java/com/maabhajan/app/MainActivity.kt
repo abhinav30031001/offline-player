@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
             val repeatOne by player.repeatOne.collectAsState()
             val sleepRemainingSec by player.sleepRemainingSec.collectAsState()
             val sleepAtEndOfTrack by player.sleepAtEndOfTrack.collectAsState()
+            val playerError by player.playerError.collectAsState()
 
             var showTimer by remember { mutableStateOf(false) }
             var showAdd by remember { mutableStateOf(false) }
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
             var updateDismissed by remember { mutableStateOf(false) }
             var isUpdating by remember { mutableStateOf(false) }
             var updateProgress by remember { mutableIntStateOf(0) }
+            var updateStatusError by remember { mutableStateOf<String?>(null) }
 
             val notificationPermLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
@@ -143,12 +145,26 @@ class MainActivity : ComponentActivity() {
             // Strictly offline-first: only checks for updates when the user opens Add sheet
             LaunchedEffect(showAdd) {
                 if (showAdd && availableUpdate == null) {
-                    val res = AppUpdater.checkForUpdate(this@MainActivity)
-                    if (res is AppUpdater.CheckResult.Available) {
-                        availableUpdate = res.info
-                        updateDismissed = false
+                    updateStatusError = null
+                    when (val res = AppUpdater.checkForUpdate(this@MainActivity)) {
+                        is AppUpdater.CheckResult.Available -> {
+                            availableUpdate = res.info
+                            updateDismissed = false
+                        }
+                        is AppUpdater.CheckResult.UpToDate -> {
+                            updateStatusError = null
+                        }
+                        is AppUpdater.CheckResult.Error -> {
+                            updateStatusError = res.message
+                        }
                     }
                 }
+            }
+
+            LaunchedEffect(playerError) {
+                val err = playerError ?: return@LaunchedEffect
+                Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
+                player.clearPlayerError()
             }
 
             LaunchedEffect(Unit) {
@@ -175,7 +191,7 @@ class MainActivity : ComponentActivity() {
                             repeatOne = repeatOne,
                             sleepRemainingSec = sleepRemainingSec,
                             sleepAtEndOfTrack = sleepAtEndOfTrack,
-                            onPlayBhajan = { player.playBhajan(it, bhajans) },
+                            onPlayBhajan = { target, queue -> player.playBhajan(target, queue) },
                             onTogglePlayPause = { player.togglePlayPause() },
                             onSeekBy = { player.seekBy(it) },
                             onSeekTo = { player.seekTo(it) },
@@ -238,7 +254,7 @@ class MainActivity : ComponentActivity() {
                                                 onClick = {
                                                     isUpdating = true
                                                     updateProgress = 0
-                                                    scope.launch {
+                                                    app.updateScope.launch {
                                                         val result = AppUpdater.downloadAndVerify(
                                                             context = this@MainActivity,
                                                             info = updateInfo,
@@ -367,6 +383,45 @@ class MainActivity : ComponentActivity() {
                                 onDownloadSong = { downloader.enqueueDownload(it) },
                                 onDownloadMany = { downloader.enqueueMany(it) },
                                 onImportFromPhone = { importLauncher.launch(arrayOf("audio/*")) },
+                                availableUpdate = availableUpdate,
+                                isUpdating = isUpdating,
+                                updateProgress = updateProgress,
+                                updateStatusError = updateStatusError,
+                                onStartUpdate = { updateInfo ->
+                                    isUpdating = true
+                                    updateProgress = 0
+                                    app.updateScope.launch {
+                                        val result = AppUpdater.downloadAndVerify(
+                                            context = this@MainActivity,
+                                            info = updateInfo,
+                                            onProgress = { updateProgress = it }
+                                        )
+                                        isUpdating = false
+                                        result.onSuccess { apk ->
+                                            when (val install = AppUpdater.launchInstall(this@MainActivity, apk)) {
+                                                is AppUpdater.InstallResult.Launched -> Unit
+                                                is AppUpdater.InstallResult.PermissionSettingsOpened ->
+                                                    Toast.makeText(
+                                                        this@MainActivity,
+                                                        "Allow unknown app installs, then tap Update again",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                is AppUpdater.InstallResult.Error ->
+                                                    Toast.makeText(
+                                                        this@MainActivity,
+                                                        install.message,
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                            }
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                err.message ?: "Update failed",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                },
                                 onClearError = { downloader.clearError() },
                                 onDismiss = { showAdd = false }
                             )
@@ -413,8 +468,8 @@ class MainActivity : ComponentActivity() {
                                 canMoveUp = idx > 0,
                                 canMoveDown = idx in 0 until bhajans.lastIndex,
                                 onToggleFavorite = { store.toggleFavorite(target.id) },
-                                onMoveUp = { store.move(target.id, -1) },
-                                onMoveDown = { store.move(target.id, 1) },
+                                onMoveUp = { store.move(target.id, -1); player.syncQueueOrder(store.bhajans.value.map { it.id }) },
+                                onMoveDown = { store.move(target.id, 1); player.syncQueueOrder(store.bhajans.value.map { it.id }) },
                                 onRename = { store.rename(target.id, it) },
                                 onDelete = {
                                     player.onBhajanDeleted(target.id)

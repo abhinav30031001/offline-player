@@ -15,6 +15,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /**
@@ -109,8 +110,7 @@ internal object VisionOsPlayerClient {
     @Volatile
     private var inMemoryVisitorData: String? = null
 
-    @Volatile
-    private var consecutiveTierWideFailures = 0
+    private val consecutiveTierWideFailures = AtomicInteger(0)
 
     fun getOrFetchVisitorData(forceRefresh: Boolean = false): String? {
         if (!forceRefresh) {
@@ -155,17 +155,16 @@ internal object VisionOsPlayerClient {
     }
 
     fun recordTierWideFailure() {
-        consecutiveTierWideFailures++
-        if (consecutiveTierWideFailures >= 3) {
+        if (consecutiveTierWideFailures.incrementAndGet() >= 3) {
             Log.w(TAG, "Rotating visitorData after 3 consecutive tier-wide failures")
             ExtractorPrefs.clearVisitorData()
             inMemoryVisitorData = null
-            consecutiveTierWideFailures = 0
+            consecutiveTierWideFailures.set(0)
         }
     }
 
     fun recordTierSuccess() {
-        consecutiveTierWideFailures = 0
+        consecutiveTierWideFailures.set(0)
     }
 
     suspend fun getPlayerResponse(
@@ -344,7 +343,7 @@ object VisionOsProgressiveResolver : StreamResolver {
         val candidate = selectBestAudioCandidate(adaptiveFormats)
             ?: return@withContext ResolveResult.VideoSpecific("No playable audio formats found")
 
-        val finalUrl = candidate.url + "&cpn=" + activeCpn
+        val finalUrl = candidate.url + (if (candidate.url.contains("?")) "&" else "?") + "cpn=" + activeCpn
 
         // Strict 3MB progressive probe with byte count verification
         val probeResult = probeProgressiveStream(finalUrl, candidate.contentLength)
@@ -718,8 +717,7 @@ internal object AndroidVrPlayerClient {
     @Volatile
     private var inMemoryVisitorData: String? = null
 
-    @Volatile
-    private var consecutiveTierWideFailures = 0
+    private val consecutiveTierWideFailures = AtomicInteger(0)
 
     fun getOrFetchVisitorData(forceRefresh: Boolean = false): String? {
         if (!forceRefresh) {
@@ -764,17 +762,16 @@ internal object AndroidVrPlayerClient {
     }
 
     fun recordTierWideFailure() {
-        consecutiveTierWideFailures++
-        if (consecutiveTierWideFailures >= 3) {
+        if (consecutiveTierWideFailures.incrementAndGet() >= 3) {
             Log.w(TAG, "Rotating Android VR visitorData after 3 consecutive tier-wide failures")
             ExtractorPrefs.clearAndroidVrVisitorData()
             inMemoryVisitorData = null
-            consecutiveTierWideFailures = 0
+            consecutiveTierWideFailures.set(0)
         }
     }
 
     fun recordTierSuccess() {
-        consecutiveTierWideFailures = 0
+        consecutiveTierWideFailures.set(0)
     }
 
     suspend fun getPlayerResponse(
@@ -951,7 +948,7 @@ object AndroidVrProgressiveResolver : StreamResolver {
         val candidate = selectBestAudioCandidate(adaptiveFormats)
             ?: return@withContext ResolveResult.TierWide("No playable audio formats found in Android VR")
 
-        val finalUrl = candidate.url + "&cpn=" + activeCpn
+        val finalUrl = candidate.url + (if (candidate.url.contains("?")) "&" else "?") + "cpn=" + activeCpn
 
         val probeResult = probeProgressiveStream(finalUrl, candidate.contentLength)
         if (probeResult is ResolveResult.Success) {

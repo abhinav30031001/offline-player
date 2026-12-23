@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.maabhajan.app.data.model.Song
+import com.maabhajan.app.data.network.AppUpdater
 import com.maabhajan.app.data.network.YouTubeExtractor
 import com.maabhajan.app.data.network.YouTubeLinkParser
 import com.maabhajan.app.ui.components.formatDurationSec
@@ -67,6 +70,7 @@ import com.maabhajan.app.ui.theme.OfflineGreen
 import com.maabhajan.app.ui.theme.SaffronPrimary
 import com.maabhajan.app.ui.theme.TextPrimary
 import com.maabhajan.app.ui.theme.TextSecondary
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -86,6 +90,11 @@ fun AddBhajanSheet(
     onDownloadSong: (Song) -> Unit,
     onDownloadMany: (List<Song>) -> Unit,
     onImportFromPhone: () -> Unit,
+    availableUpdate: AppUpdater.UpdateInfo? = null,
+    isUpdating: Boolean = false,
+    updateProgress: Int = 0,
+    updateStatusError: String? = null,
+    onStartUpdate: (AppUpdater.UpdateInfo) -> Unit = {},
     onClearError: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -99,6 +108,7 @@ fun AddBhajanSheet(
     var results by remember { mutableStateOf<List<Song>>(emptyList()) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var clipboardIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
         val clipText = clipboard.getText()?.text
@@ -106,10 +116,11 @@ fun AddBhajanSheet(
     }
 
     fun fetchPreviewsForIds(ids: List<String>) {
+        searchJob?.cancel()
         onClearError()
         searchError = null
         searching = true
-        scope.launch {
+        searchJob = scope.launch {
             try {
                 val fetched = ids.map { id -> async { onFetchMetadata(id) } }.awaitAll()
                 results = fetched
@@ -130,12 +141,17 @@ fun AddBhajanSheet(
             fetchPreviewsForIds(pastedIds)
             return
         }
+        searchJob?.cancel()
         onClearError()
         searchError = null
         searching = true
-        scope.launch {
+        searchJob = scope.launch {
             try {
-                results = YouTubeExtractor.searchSongs(q)
+                val found = YouTubeExtractor.searchSongs(q)
+                results = found
+                if (found.isEmpty()) {
+                    searchError = "No results found (check internet or paste a YouTube link)"
+                }
             } catch (e: Exception) {
                 searchError = e.message ?: "Search failed (check internet)"
             } finally {
@@ -180,6 +196,59 @@ fun AddBhajanSheet(
                         )
                     }
                 }
+            }
+
+            // In-sheet Update card (never hidden behind modal sheet)
+            if (availableUpdate != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BadgeGoldBg,
+                    border = BorderStroke(1.dp, SaffronPrimary.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = SaffronPrimary, modifier = Modifier.size(22.dp))
+                            Text(
+                                text = if (isUpdating) "Updating v${availableUpdate.versionName}… $updateProgress%"
+                                else "Update v${availableUpdate.versionName} available",
+                                fontSize = (13 * scale).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaroonDeep,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!isUpdating) {
+                                Button(
+                                    onClick = { onStartUpdate(availableUpdate) },
+                                    shape = RoundedCornerShape(50),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                                ) {
+                                    Text("Update", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        if (isUpdating) {
+                            LinearProgressIndicator(
+                                progress = { updateProgress / 100f },
+                                color = SaffronPrimary,
+                                trackColor = CreamBorder,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            } else if (!updateStatusError.isNullOrBlank()) {
+                Text(
+                    text = "Update check: $updateStatusError",
+                    color = TextSecondary,
+                    fontSize = (11.5f * scale).sp
+                )
             }
 
             // Clipboard link banner (loads preview first, never auto-downloads)

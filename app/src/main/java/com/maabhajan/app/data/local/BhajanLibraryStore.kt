@@ -59,12 +59,19 @@ class BhajanLibraryStore(
             _prefs.value = env?.prefs ?: AppPrefs()
             loadSucceeded = true
         } catch (_: Exception) {
+            runCatching {
+                val backup = File(baseDir, "library.corrupt.bak")
+                if (libraryFile.exists() && !backup.exists()) {
+                    libraryFile.copyTo(backup, overwrite = false)
+                }
+            }
             _bhajans.value = emptyList()
             _prefs.value = AppPrefs()
         }
     }
 
     private fun persistLocked(items: List<Bhajan>, prefs: AppPrefs) {
+        if (!loadSucceeded) return
         val env = CatalogEnvelope(version = 1, bhajans = items, prefs = prefs)
         SafeAtomicFile.writeBytes(libraryFile, gson.toJson(env).toByteArray(Charsets.UTF_8))
     }
@@ -147,7 +154,7 @@ class BhajanLibraryStore(
      * Never deletes real audio/thumbnail files on startup if the catalog failed to parse
      * or came back empty while library.json exists (protects user data across R8 updates).
      */
-    fun cleanupOrphans() = synchronized(lock) {
+    fun cleanupOrphans(protectedPaths: Set<String> = emptySet()) = synchronized(lock) {
         runCatching {
             audioDir.listFiles()?.forEach { f ->
                 if (f.isFile && f.name.endsWith(".part")) f.delete()
@@ -160,7 +167,7 @@ class BhajanLibraryStore(
         if (_bhajans.value.isEmpty() && libraryFile.exists() && libraryFile.length() > 64L) {
             return@synchronized
         }
-        val activeAudio = _bhajans.value.mapNotNull { runCatching { File(it.localPath).canonicalPath }.getOrNull() }.toSet()
+        val activeAudio = (_bhajans.value.mapNotNull { runCatching { File(it.localPath).canonicalPath }.getOrNull() } + protectedPaths).toSet()
         val activeThumbs = _bhajans.value.mapNotNull { it.localThumbPath?.let { p -> runCatching { File(p).canonicalPath }.getOrNull() } }.toSet()
         runCatching {
             audioDir.listFiles()?.forEach { f ->

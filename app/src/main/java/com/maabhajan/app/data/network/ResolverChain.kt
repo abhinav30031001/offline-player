@@ -360,7 +360,8 @@ object DefaultResolverChain {
     val instance = ResolverChain(
         resolvers = listOf(
             VisionOsProgressiveResolver,
-            VisionOsHlsResolver
+            VisionOsHlsResolver,
+            AndroidVrProgressiveResolver
         )
     )
 }

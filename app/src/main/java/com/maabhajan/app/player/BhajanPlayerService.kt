@@ -15,12 +15,24 @@ import com.maabhajan.app.MainActivity
 
 /**
  * Foreground MediaSessionService so bhajans keep playing cleanly with screen off
- * and lockscreen controls work reliably.
+ * and lockscreen controls stay synced with Repeat 1 state.
  */
 class BhajanPlayerService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private lateinit var packageValidator: PackageValidator
+
+    private fun buildRepeatButton(repeatOne: Boolean): CommandButton {
+        return CommandButton.Builder()
+            .setDisplayName(if (repeatOne) "Repeat 1: ON" else "Repeat: All")
+            .setSessionCommand(CUSTOM_TOGGLE_REPEAT)
+            .setIconResId(
+                if (repeatOne) android.R.drawable.ic_media_rew
+                else android.R.drawable.ic_menu_rotate
+            )
+            .setEnabled(true)
+            .build()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -35,15 +47,9 @@ class BhajanPlayerService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val repeatButton = CommandButton.Builder()
-            .setDisplayName("Repeat 1")
-            .setSessionCommand(CUSTOM_TOGGLE_REPEAT)
-            .setIconResId(android.R.drawable.ic_menu_rotate)
-            .build()
-
         mediaSession = MediaSession.Builder(this, playerManager.player)
             .setSessionActivity(openAppIntent)
-            .setCustomLayout(listOf(repeatButton))
+            .setCustomLayout(listOf(buildRepeatButton(playerManager.repeatOne.value)))
             .setCallback(object : MediaSession.Callback {
                 override fun onConnect(
                     session: MediaSession,
@@ -77,6 +83,10 @@ class BhajanPlayerService : MediaSessionService() {
                 }
             })
             .build()
+
+        playerManager.onRepeatModeChanged = { isRepeatOne ->
+            mediaSession?.setCustomLayout(listOf(buildRepeatButton(isRepeatOne)))
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -90,6 +100,8 @@ class BhajanPlayerService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        val app = application as? MaaBhajanApp
+        app?.playerManager?.onRepeatModeChanged = null
         mediaSession?.release()
         mediaSession = null
         super.onDestroy()

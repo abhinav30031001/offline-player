@@ -40,6 +40,8 @@ class BhajanDownloadManager(
     private val context: Context,
     private val libraryStore: BhajanLibraryStore
 ) {
+    var onTrackFileReplaced: ((Bhajan, File?) -> Unit)? = null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val concurrencyLimit = Semaphore(MAX_CONCURRENT_DOWNLOADS)
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -107,7 +109,7 @@ class BhajanDownloadManager(
                 var activePart: File? = null
                 try {
                     concurrencyLimit.withPermit {
-                        val resolved = YouTubeExtractor.resolveAudioStream(existing.id, forceFresh = true)
+                        val resolved = YouTubeExtractor.resolveAudioStream(existing.id, forceFresh = true, progressiveOnly = true)
                             ?: throw IOException("Could not resolve compact audio for ${existing.title}")
                         if (resolved.url.contains(".m3u8", ignoreCase = true) ||
                             resolved.format.contains("HLS", ignoreCase = true)
@@ -124,6 +126,10 @@ class BhajanDownloadManager(
 
                         val verifiedUrl = UrlPolicy.verifyOrThrow(resolved.url, PolicyScope.STREAM)
                         val totalSize = probeContentLength(verifiedUrl, resolved.userAgent)
+                        val requiredSpace = (if (totalSize > 0L) totalSize else 15L * 1024L * 1024L) + MIN_FREE_BUFFER_BYTES
+                        if (libraryStore.audioDir.usableSpace < requiredSpace) {
+                            throw IOException("Not enough free storage to shrink ${existing.title}")
+                        }
                         if (totalSize > 0L) {
                             downloadChunked(verifiedUrl, resolved.userAgent, totalSize, partFile, existing.id)
                         } else {
@@ -140,19 +146,24 @@ class BhajanDownloadManager(
                                 partFile.copyTo(finalFile, overwrite = true)
                                 partFile.delete()
                             }
-                            if (oldFile != null && oldFile.canonicalPath != finalFile.canonicalPath) {
+                            val updated = existing.copy(
+                                sizeBytes = finalFile.length(),
+                                localPath = finalFile.absolutePath
+                            )
+                            libraryStore.addOrReplace(updated)
+                            val differentOld = oldFile?.takeIf {
+                                runCatching { it.canonicalPath != finalFile.canonicalPath }.getOrDefault(false)
+                            }
+                            val callback = onTrackFileReplaced
+                            if (callback != null) {
+                                withContext(Dispatchers.Main) { callback(updated, differentOld) }
+                            } else if (differentOld != null) {
                                 runCatching {
-                                    if (oldFile.canonicalFile.path.startsWith(libraryStore.audioDir.canonicalFile.path + File.separator)) {
-                                        oldFile.delete()
+                                    if (differentOld.canonicalFile.path.startsWith(libraryStore.audioDir.canonicalFile.path + File.separator)) {
+                                        differentOld.delete()
                                     }
                                 }
                             }
-                            libraryStore.addOrReplace(
-                                existing.copy(
-                                    sizeBytes = finalFile.length(),
-                                    localPath = finalFile.absolutePath
-                                )
-                            )
                         } else {
                             partFile.delete()
                         }
@@ -206,7 +217,7 @@ class BhajanDownloadManager(
             var activePart: File? = null
             try {
                 concurrencyLimit.withPermit {
-                    val resolved = YouTubeExtractor.resolveAudioStream(song.id)
+                    val resolved = YouTubeExtractor.resolveAudioStream(song.id, progressiveOnly = true)
                         ?: throw IOException("Could not resolve audio stream for ${song.title}")
                     if (resolved.url.contains(".m3u8", ignoreCase = true) ||
                         resolved.format.contains("HLS", ignoreCase = true)
@@ -261,17 +272,35 @@ class BhajanDownloadManager(
                         extractDurationSeconds(finalFile)
                     }
 
-                    libraryStore.addOrReplace(
-                        Bhajan(
-                            id = song.id,
-                            title = song.title.trim().ifEmpty { "Bhajan" },
-                            durationSec = durationSec,
-                            sizeBytes = finalFile.length(),
-                            localPath = finalFile.absolutePath,
-                            localThumbPath = localThumb,
-                            source = BhajanSource.DOWNLOADED
-                        )
+                    val previousPath = libraryStore.bhajans.value.firstOrNull { it.id == song.id }?.localPath
+                    val savedBhajan = Bhajan(
+                        id = song.id,
+                        title = song.title.trim().ifEmpty { "Bhajan" },
+                        durationSec = durationSec,
+                        sizeBytes = finalFile.length(),
+                        localPath = finalFile.absolutePath,
+                        localThumbPath = localThumb,
+                        source = BhajanSource.DOWNLOADED
                     )
+                    libraryStore.addOrReplace(savedBhajan)
+                    if (!previousPath.isNullOrBlank()) {
+                        val oldFile = File(previousPath)
+                        val differentOld = oldFile.takeIf {
+                            runCatching { it.canonicalPath != finalFile.canonicalPath }.getOrDefault(false)
+                        }
+                        if (differentOld != null) {
+                            val callback = onTrackFileReplaced
+                            if (callback != null) {
+                                withContext(Dispatchers.Main) { callback(savedBhajan, differentOld) }
+                            } else {
+                                runCatching {
+                                    if (differentOld.canonicalFile.path.startsWith(libraryStore.audioDir.canonicalFile.path + File.separator)) {
+                                        differentOld.delete()
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

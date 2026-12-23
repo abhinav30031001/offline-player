@@ -268,6 +268,9 @@ object AppUpdater {
                         output.fd.sync()
                     }
                 }
+                if (contentLength > 0L && totalRead != contentLength) {
+                    return@withContext Result.failure(IOException("APK download incomplete ($totalRead/$contentLength bytes)"))
+                }
             }
 
             if (finalFile.exists()) finalFile.delete()

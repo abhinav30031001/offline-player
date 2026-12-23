@@ -9,6 +9,9 @@ import com.maabhajan.app.data.local.BhajanLibraryStore
 import com.maabhajan.app.data.local.ExtractorPrefs
 import com.maabhajan.app.player.BhajanPlayerManager
 import com.maabhajan.app.player.ResumePositionStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class MaaBhajanApp : Application() {
 
@@ -21,6 +24,8 @@ class MaaBhajanApp : Application() {
     lateinit var playerManager: BhajanPlayerManager
         private set
 
+    val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
@@ -30,6 +35,9 @@ class MaaBhajanApp : Application() {
         resumeStore = ResumePositionStore(this)
         downloadManager = BhajanDownloadManager(this, libraryStore)
         playerManager = BhajanPlayerManager(this, libraryStore, resumeStore)
+        downloadManager.onTrackFileReplaced = { updated, oldFile ->
+            playerManager.onTrackFileReplaced(updated, oldFile)
+        }
     }
 
     private fun createNotificationChannels() {
