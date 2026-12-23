@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Glowing golden halo -->
+    <path
+        android:fillColor="#44FBBF24"
+        android:pathData="M54,20c18.78,0 34,15.22 34,34s-15.22,34 -34,34s-34,-15.22 -34,-34s15.22,-34 34,-34z" />
+    <!-- Diya flame -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M54,28c5,8 10,13 10,19a10,10 0,0 1,-20 0c0,-6 5,-11 10,-19z" />
+    <!-- Inner flame -->
+    <path
+        android:fillColor="#FFF8EC"
+        android:pathData="M54,35c2.5,4.2 5,6.8 5,10a5,5 0,0 1,-10 0c0,-3.2 2.5,-5.8 5,-10z" />
+    <!-- Diya bowl -->
+    <path
+        android:fillColor="#F38B1D"
+        android:pathData="M28,58h52c-2,13 -12,21 -26,21s-24,-8 -26,-21z" />
+    <!-- Bowl rim -->
+    <path
+        android:fillColor="#FDE6A2"
+        android:pathData="M26,56h56c1.1,0 2,0.9 2,2s-0.9,2 -2,2h-56c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2z" />
+</vector>

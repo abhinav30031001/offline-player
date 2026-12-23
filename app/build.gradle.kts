@@ -1,0 +1,124 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace = "com.maabhajan.app"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.maabhajan.app"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        vectorDrawables { useSupportLibrary = true }
+    }
+
+    val ksPath: String? = System.getenv("YT_KEYSTORE_PATH") ?: System.getenv("RELEASE_KEYSTORE_PATH")
+    val ksPass: String? = System.getenv("YT_KEYSTORE_PASSWORD") ?: System.getenv("RELEASE_KEYSTORE_PASSWORD")
+    val ksAlias: String? = System.getenv("YT_KEY_ALIAS") ?: System.getenv("RELEASE_KEY_ALIAS")
+    val keyPass: String? = System.getenv("YT_KEY_PASSWORD") ?: System.getenv("RELEASE_KEY_PASSWORD")
+    val hasPermanentKey = !ksPath.isNullOrBlank() && file(ksPath).exists() &&
+        !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank() && !keyPass.isNullOrBlank()
+
+    signingConfigs {
+        if (hasPermanentKey) {
+            create("permanent") {
+                storeFile = file(ksPath!!)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = keyPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            if (hasPermanentKey) {
+                signingConfig = signingConfigs.getByName("permanent")
+            }
+        }
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    lint {
+        checkReleaseBuilds = true
+        abortOnError = true
+        lintConfig = file("lint.xml")
+    }
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
+    }
+    buildFeatures {
+        compose = true
+    }
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val isReleaseTask = allTasks.any { task ->
+        val name = task.name.lowercase()
+        name.contains("release") && (name.startsWith("assemble") || name.startsWith("bundle") || name.startsWith("package"))
+    }
+    val ksPathVal = System.getenv("YT_KEYSTORE_PATH") ?: System.getenv("RELEASE_KEYSTORE_PATH")
+    val ksPassVal = System.getenv("YT_KEYSTORE_PASSWORD") ?: System.getenv("RELEASE_KEYSTORE_PASSWORD")
+    val ksAliasVal = System.getenv("YT_KEY_ALIAS") ?: System.getenv("RELEASE_KEY_ALIAS")
+    val keyPassVal = System.getenv("YT_KEY_PASSWORD") ?: System.getenv("RELEASE_KEY_PASSWORD")
+    val permanentKeyReady = !ksPathVal.isNullOrBlank() && file(ksPathVal).exists() &&
+        !ksPassVal.isNullOrBlank() && !ksAliasVal.isNullOrBlank() && !keyPassVal.isNullOrBlank()
+
+    if (isReleaseTask && !permanentKeyReady) {
+        throw GradleException(
+            "RELEASE BUILD REJECTED: Missing permanent release keystore credentials (YT_KEYSTORE_PATH, YT_KEYSTORE_PASSWORD, YT_KEY_ALIAS, YT_KEY_PASSWORD)."
+        )
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.ui)
+    implementation(libs.androidx.ui.graphics)
+    implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
+
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.datasource)
+
+    implementation(libs.coil.compose)
+    implementation(libs.okhttp)
+    implementation(libs.gson)
+    implementation(libs.kotlinx.coroutines.android)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+}
