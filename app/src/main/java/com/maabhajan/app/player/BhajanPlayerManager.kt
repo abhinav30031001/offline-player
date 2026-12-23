@@ -10,7 +10,9 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.maabhajan.app.R
 import com.maabhajan.app.data.local.BhajanLibraryStore
+import com.maabhajan.app.data.model.AppLanguage
 import com.maabhajan.app.data.model.Bhajan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -194,15 +196,37 @@ class BhajanPlayerManager(
         resumeStore.save(playable[startIdx].id, 0L)
     }
 
+    private val defaultArtworkBytes: ByteArray? by lazy {
+        runCatching {
+            context.resources.openRawResource(R.drawable.bhajan_logo_art).use { it.readBytes() }
+        }.getOrNull()
+    }
+
+    private fun resolveArtworkBytes(bhajan: Bhajan): ByteArray? {
+        val thumbPath = bhajan.localThumbPath
+        if (!thumbPath.isNullOrBlank()) {
+            val f = File(thumbPath)
+            if (f.isFile && f.length() in 1L..(2L * 1024L * 1024L)) {
+                runCatching { return f.readBytes() }
+            }
+        }
+        return defaultArtworkBytes
+    }
+
     private fun toMediaItem(bhajan: Bhajan): MediaItem {
         val uri = Uri.fromFile(File(bhajan.localPath))
-        val metadata = MediaMetadata.Builder()
+        val isHindi = libraryStore.prefs.value.language == AppLanguage.HINDI
+        val metaBuilder = MediaMetadata.Builder()
             .setTitle(bhajan.title)
-            .build()
+            .setArtist(if (isHindi) "अनीता माँ के भजन" else "Anita Maa's Bhajans")
+            .setAlbumTitle(if (isHindi) "ऑफ़लाइन भजन" else "Offline Bhajan")
+        resolveArtworkBytes(bhajan)?.let { bytes ->
+            metaBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        }
         return MediaItem.Builder()
             .setMediaId(bhajan.id)
             .setUri(uri)
-            .setMediaMetadata(metadata)
+            .setMediaMetadata(metaBuilder.build())
             .build()
     }
 

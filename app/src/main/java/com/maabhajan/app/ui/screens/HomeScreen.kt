@@ -3,6 +3,7 @@ package com.maabhajan.app.ui.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -61,11 +62,13 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.maabhajan.app.R
 import com.maabhajan.app.data.model.Bhajan
 import com.maabhajan.app.ui.components.formatDurationMs
 import com.maabhajan.app.ui.components.formatDurationSec
@@ -151,17 +154,14 @@ fun HomeScreen(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .border(1.5.dp, AmberGlow.copy(alpha = 0.55f), CircleShape)
-                        .background(
-                            Brush.radialGradient(listOf(AmberGlow, SaffronPrimary, MaroonCardStart))
-                        ),
+                        .border(1.5.dp, AmberGlow.copy(alpha = 0.65f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Rounded.WbSunny,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                    Image(
+                        painter = painterResource(id = R.drawable.bhajan_logo_art),
+                        contentDescription = s.appTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
@@ -465,33 +465,52 @@ private fun NowPlayingCard(
             )
             .border(1.dp, AmberGlow.copy(alpha = 0.28f), RoundedCornerShape(28.dp))
     ) {
+        Image(
+            painter = painterResource(id = R.drawable.bhajan_logo_art),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = 0.20f,
+            modifier = Modifier.matchParentSize()
+        )
         Box(
             modifier = Modifier
-                .size(190.dp)
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF7A220F).copy(alpha = 0.58f),
+                            MaroonCardMid.copy(alpha = 0.72f),
+                            MaroonCardEnd.copy(alpha = 0.88f)
+                        )
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .size(210.dp)
                 .background(
                     Brush.radialGradient(
-                        listOf(SaffronBright.copy(alpha = 0.22f), Color.Transparent)
+                        listOf(AmberGlow.copy(alpha = 0.24f), SaffronBright.copy(alpha = 0.12f), Color.Transparent)
                     )
                 )
         )
 
         Column(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(15.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(80.dp)
+                        .size(76.dp)
                         .shadow(8.dp, RoundedCornerShape(18.dp))
                         .clip(RoundedCornerShape(18.dp))
-                        .border(1.dp, AmberGlow.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.radialGradient(listOf(AmberGlow, SaffronPrimary, MaroonDeep))
-                        ),
+                        .border(1.dp, AmberGlow.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                        .background(MaroonDeep),
                     contentAlignment = Alignment.Center
                 ) {
                     val thumbPath = bhajan?.localThumbPath
@@ -500,14 +519,16 @@ private fun NowPlayingCard(
                             model = File(thumbPath),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
+                            placeholder = painterResource(id = R.drawable.bhajan_logo_art),
+                            error = painterResource(id = R.drawable.bhajan_logo_art),
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        Icon(
-                            Icons.Rounded.WbSunny,
+                        Image(
+                            painter = painterResource(id = R.drawable.bhajan_logo_art),
                             contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(36.dp)
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
@@ -621,16 +642,16 @@ private fun NowPlayingCard(
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(86.dp)
+                            .size(80.dp)
                             .clip(CircleShape)
-                            .background(AmberGlow.copy(alpha = if (isPlaying) 0.24f else 0.14f))
+                            .background(AmberGlow.copy(alpha = if (isPlaying) 0.26f else 0.14f))
                     )
                     Surface(
                         onClick = onTogglePlayPause,
                         shape = CircleShape,
                         color = AmberGlow,
                         shadowElevation = 10.dp,
-                        modifier = Modifier.size(72.dp)
+                        modifier = Modifier.size(66.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -646,7 +667,7 @@ private fun NowPlayingCard(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
                                 tint = MaroonDeep,
-                                modifier = Modifier.size(42.dp)
+                                modifier = Modifier.size(38.dp)
                             )
                         }
                     }
@@ -687,7 +708,7 @@ private fun NowPlayingCard(
                         1.dp,
                         if (repeatOne) AmberGlow.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.18f)
                     ),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    modifier = Modifier.weight(1f).height(46.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -727,7 +748,7 @@ private fun NowPlayingCard(
                         1.dp,
                         if (timerActive) AmberGlow.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.18f)
                     ),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    modifier = Modifier.weight(1f).height(46.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.MaaBhajan" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#FF4B120B</item>
-        <item name="android:navigationBarColor">#FFFFF8EC</item>
+        <item name="android:statusBarColor">#FF3A0D09</item>
+        <item name="android:navigationBarColor">#FFFCF6EC</item>
     </style>
 </resources>
