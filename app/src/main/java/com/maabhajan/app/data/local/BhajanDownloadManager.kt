@@ -84,6 +84,93 @@ class BhajanDownloadManager(
         _activeProgress.update { it - videoId }
     }
 
+    /** Finds YouTube-downloaded bhajans whose bitrate exceeds 100 kbps. */
+    fun shrinkEligible(list: List<Bhajan>): List<Bhajan> {
+        return list.filter { b ->
+            b.source == BhajanSource.DOWNLOADED &&
+                b.durationSec > 0L &&
+                ((b.sizeBytes * 8L) / b.durationSec) > 100_000L
+        }
+    }
+
+    /**
+     * Re-downloads large YouTube bhajans in compact Opus (~50-70 kbps) and swaps
+     * the file only if strictly smaller — keeping exact title, favorite, order & thumbnail.
+     */
+    fun shrinkLargeBhajans(existingList: List<Bhajan>) {
+        val targets = shrinkEligible(existingList)
+        targets.forEach { existing ->
+            if (isDownloading(existing.id)) return@forEach
+            _activeProgress.update { it + (existing.id to 0) }
+            _lastError.value = null
+            val job = scope.launch {
+                var activePart: File? = null
+                try {
+                    concurrencyLimit.withPermit {
+                        val resolved = YouTubeExtractor.resolveAudioStream(existing.id, forceFresh = true)
+                            ?: throw IOException("Could not resolve compact audio for ${existing.title}")
+                        if (resolved.url.contains(".m3u8", ignoreCase = true) ||
+                            resolved.format.contains("HLS", ignoreCase = true)
+                        ) {
+                            throw IOException("HLS returned for ${existing.title}; skipped")
+                        }
+                        val ext = if (resolved.format.contains("opus", ignoreCase = true) ||
+                            resolved.format.contains("webm", ignoreCase = true)
+                        ) "webm" else "m4a"
+                        val partFile = File(libraryStore.audioDir, "${existing.id}.shrink.$ext.part")
+                        val finalFile = File(libraryStore.audioDir, "${existing.id}.$ext")
+                        activePart = partFile
+                        if (partFile.exists()) partFile.delete()
+
+                        val verifiedUrl = UrlPolicy.verifyOrThrow(resolved.url, PolicyScope.STREAM)
+                        val totalSize = probeContentLength(verifiedUrl, resolved.userAgent)
+                        if (totalSize > 0L) {
+                            downloadChunked(verifiedUrl, resolved.userAgent, totalSize, partFile, existing.id)
+                        } else {
+                            downloadSingleStream(verifiedUrl, resolved.userAgent, partFile, existing.id)
+                        }
+
+                        // Only replace if actually smaller!
+                        if (partFile.length() in 1 until existing.sizeBytes) {
+                            val oldFile = existing.localPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                            if (finalFile.exists() && finalFile.canonicalPath != oldFile?.canonicalPath) {
+                                finalFile.delete()
+                            }
+                            if (!partFile.renameTo(finalFile)) {
+                                partFile.copyTo(finalFile, overwrite = true)
+                                partFile.delete()
+                            }
+                            if (oldFile != null && oldFile.canonicalPath != finalFile.canonicalPath) {
+                                runCatching {
+                                    if (oldFile.canonicalFile.path.startsWith(libraryStore.audioDir.canonicalFile.path + File.separator)) {
+                                        oldFile.delete()
+                                    }
+                                }
+                            }
+                            libraryStore.addOrReplace(
+                                existing.copy(
+                                    sizeBytes = finalFile.length(),
+                                    localPath = finalFile.absolutePath
+                                )
+                            )
+                        } else {
+                            partFile.delete()
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _lastError.value = e.message ?: "Shrink failed"
+                } finally {
+                    activePart?.let { if (it.exists()) runCatching { it.delete() } }
+                    activeJobs.remove(existing.id)
+                    _activeProgress.update { it - existing.id }
+                }
+            }
+            activeJobs[existing.id] = job
+        }
+    }
+
     fun enqueueMany(songs: List<Song>) {
         songs.forEach { enqueueDownload(it) }
     }

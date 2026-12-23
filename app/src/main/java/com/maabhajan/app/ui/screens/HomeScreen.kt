@@ -106,7 +106,8 @@ fun HomeScreen(
     onOpenBell: () -> Unit,
     onToggleLanguage: () -> Unit,
     onCycleFontScale: () -> Unit,
-    onOpenMenu: (Bhajan) -> Unit
+    onOpenMenu: (Bhajan) -> Unit,
+    onOptimizeStorage: () -> Unit = {}
 ) {
     val s = LocalAppStrings.current
     val scale = LocalFontScale.current
@@ -270,6 +271,7 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Surface(
+                            onClick = onOptimizeStorage,
                             shape = RoundedCornerShape(14.dp),
                             color = BadgeGoldBg.copy(alpha = 0.65f),
                             border = BorderStroke(1.dp, CreamBorder)

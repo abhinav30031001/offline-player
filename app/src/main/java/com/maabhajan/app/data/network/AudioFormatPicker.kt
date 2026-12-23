@@ -5,17 +5,15 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
 /**
- * Shared audio format selection for every progressive tier.
+ * Storage-saver audio format picker tuned for devotional bhajans on phone speakers.
+ * Prefers YouTube's native compact Opus streams (~50-70 kbps, 60-70% smaller than 160 kbps)
+ * with zero on-device re-encoding or quality loss for vocals.
  *
- * Goals (match what the official YouTube Music app plays):
- *  - never pick a DRC (dynamic-range-compressed / "stable volume" baked-in) variant: it is louder
- *    and flatter than the studio master the official app plays;
- *  - never pick a dubbed / alternate-language audio track when the original is available;
- *  - rank by codec preference, then AVERAGE bitrate (peak bitrate is misleading for VBR Opus).
+ * Priority: itag 250 (~70 kbps Opus) > itag 249 (~50 kbps Opus) > itag 139 (~48 kbps HE-AAC)
+ *           > itag 140 (~128 kbps AAC) > itag 251 (~160 kbps Opus).
  */
 object AudioFormatPicker {
 
-    /** Set after a decoder failure so the next resolve prefers AAC over Opus. */
     @Volatile
     var preferAac: Boolean = false
 
@@ -31,7 +29,7 @@ object AudioFormatPicker {
     private fun urlOf(f: JsonObject): String? =
         f.get("url")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
 
-    /** True when the format is the plain, original, uncompressed audio. */
+    /** True when the format is the plain, original, non-DRC, default-language audio. */
     fun isPreferredVariant(f: JsonObject): Boolean {
         val isDrc = f.get("isDrc")?.takeIf { it.isJsonPrimitive }?.runCatching { asBoolean }?.getOrNull() == true
         if (isDrc) return false
@@ -47,19 +45,33 @@ object AudioFormatPicker {
     }
 
     fun score(f: JsonObject, preferAacNow: Boolean = preferAac): Long {
+        val itag = longOf(f, "itag").toInt()
         val mime = mimeOf(f).orEmpty()
-        val isOpus = mime.contains("opus")
-        val codecBonus = if (isOpus != preferAacNow) 1_000_000_000L else 0L
+        val isOpus = mime.contains("opus", ignoreCase = true)
         val avg = longOf(f, "averageBitrate")
         val rate = if (avg > 0L) avg else longOf(f, "bitrate")
-        return codecBonus + rate
+
+        if (preferAacNow) {
+            return when (itag) {
+                139 -> 3_000_000_000L
+                140 -> 2_500_000_000L
+                else -> if (!isOpus) 1_500_000_000L - kotlin.math.abs(rate - 64_000L) else rate
+            }
+        }
+
+        return when (itag) {
+            250 -> 3_000_000_000L // ~70 kbps Opus (best size/quality balance for bhajans)
+            249 -> 2_700_000_000L // ~50 kbps Opus (max saver)
+            139 -> 2_400_000_000L // ~48 kbps HE-AAC
+            251 -> 1_800_000_000L // ~160 kbps Opus fallback
+            140 -> 1_600_000_000L // ~128 kbps AAC fallback
+            else -> {
+                val codecBonus = if (isOpus) 1_000_000_000L else 500_000_000L
+                codecBonus - kotlin.math.abs(rate - 70_000L)
+            }
+        }
     }
 
-    /**
-     * Picks the best audio format object. Falls back to any audio format if no preferred
-     * (non-DRC, default-track) variant exists, so a track is never reported unplayable
-     * only because of this filter.
-     */
     fun pick(
         formats: JsonArray,
         preferAacNow: Boolean = preferAac,
