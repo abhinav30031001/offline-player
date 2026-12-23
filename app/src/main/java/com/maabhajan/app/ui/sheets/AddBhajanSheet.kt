@@ -67,11 +67,14 @@ import com.maabhajan.app.ui.theme.OfflineGreen
 import com.maabhajan.app.ui.theme.SaffronPrimary
 import com.maabhajan.app.ui.theme.TextPrimary
 import com.maabhajan.app.ui.theme.TextSecondary
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 
 /**
  * The ONLY screen in Maa Bhajan that uses the internet.
- * Search YouTube, paste a WhatsApp link, or import existing local audio files.
+ * - Search YouTube or paste 1+ links to preview metadata first.
+ * - Tap Save manually on any song, or Download All for multiple at once.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,7 +82,9 @@ fun AddBhajanSheet(
     savedIds: Set<String>,
     activeProgress: Map<String, Int>,
     lastError: String?,
+    onFetchMetadata: suspend (String) -> Song,
     onDownloadSong: (Song) -> Unit,
+    onDownloadMany: (List<Song>) -> Unit,
     onImportFromPhone: () -> Unit,
     onClearError: () -> Unit,
     onDismiss: () -> Unit
@@ -93,26 +98,36 @@ fun AddBhajanSheet(
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Song>>(emptyList()) }
     var searchError by remember { mutableStateOf<String?>(null) }
-    var clipboardVideoId by remember { mutableStateOf<String?>(null) }
+    var clipboardIds by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(Unit) {
         val clipText = clipboard.getText()?.text
-        clipboardVideoId = YouTubeLinkParser.extractVideoId(clipText)
+        clipboardIds = YouTubeLinkParser.extractAllVideoIds(clipText)
+    }
+
+    fun fetchPreviewsForIds(ids: List<String>) {
+        onClearError()
+        searchError = null
+        searching = true
+        scope.launch {
+            try {
+                val fetched = ids.map { id -> async { onFetchMetadata(id) } }.awaitAll()
+                results = fetched
+            } catch (e: Exception) {
+                searchError = e.message ?: "Could not fetch link info"
+            } finally {
+                searching = false
+            }
+        }
     }
 
     fun runSearch() {
         val q = query.trim()
         if (q.isEmpty()) return
-        val pastedId = YouTubeLinkParser.extractVideoId(q)
-        if (pastedId != null) {
-            onDownloadSong(
-                Song(
-                    id = pastedId,
-                    title = "Bhajan ($pastedId)",
-                    artist = "YouTube",
-                    durationSeconds = 0L
-                )
-            )
+        val pastedIds = YouTubeLinkParser.extractAllVideoIds(q)
+        if (pastedIds.isNotEmpty()) {
+            // Manual confirmation: load real previews first, let user tap Download
+            fetchPreviewsForIds(pastedIds)
             return
         }
         onClearError()
@@ -129,6 +144,10 @@ fun AddBhajanSheet(
         }
     }
 
+    val downloadableResults = remember(results, savedIds, activeProgress) {
+        results.filter { it.id !in savedIds && !activeProgress.containsKey(it.id) }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = CreamCard
@@ -137,50 +156,61 @@ fun AddBhajanSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = s.addSheetTitle,
-                fontSize = (20 * scale).sp,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = s.addSheetTitle,
+                    fontSize = (20 * scale).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+                if (activeProgress.isNotEmpty()) {
+                    Surface(shape = RoundedCornerShape(50), color = BadgeGoldBg) {
+                        Text(
+                            text = "${activeProgress.size} downloading",
+                            fontSize = (11 * scale).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaroonDeep,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
 
-            // One-tap clipboard link banner
-            clipboardVideoId?.takeIf { it !in savedIds }?.let { vid ->
+            // Clipboard link banner (loads preview first, never auto-downloads)
+            val newClipIds = clipboardIds.filter { it !in savedIds }
+            if (newClipIds.isNotEmpty()) {
                 Surface(
-                    onClick = {
-                        onDownloadSong(Song(id = vid, title = "Bhajan ($vid)", artist = "YouTube"))
-                    },
+                    onClick = { fetchPreviewsForIds(newClipIds) },
                     shape = RoundedCornerShape(14.dp),
                     color = BadgeGoldBg,
                     border = BorderStroke(1.dp, SaffronPrimary.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(Icons.Rounded.Link, contentDescription = null, tint = MaroonDeep)
                         Text(
-                            text = s.pasteAndSave,
+                            text = if (newClipIds.size == 1) s.pasteAndSave else "Load ${newClipIds.size} copied links",
                             fontSize = (14 * scale).sp,
                             fontWeight = FontWeight.Bold,
                             color = MaroonDeep,
                             modifier = Modifier.weight(1f)
                         )
-                        val pct = activeProgress[vid]
-                        if (pct != null) {
-                            Text("$pct%", fontWeight = FontWeight.Bold, color = SaffronPrimary)
-                        } else {
-                            Icon(Icons.Rounded.Download, contentDescription = null, tint = SaffronPrimary)
-                        }
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = SaffronPrimary)
                     }
                 }
             }
 
-            // Search bar
+            // Search / paste-link(s) bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -191,7 +221,7 @@ fun AddBhajanSheet(
                     onValueChange = { query = it },
                     placeholder = { Text(s.searchYouTubeHint, fontSize = (14 * scale).sp) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextSecondary) },
-                    singleLine = true,
+                    maxLines = 3,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { runSearch() }),
                     shape = RoundedCornerShape(14.dp),
@@ -220,18 +250,31 @@ fun AddBhajanSheet(
 
             val shownError = searchError ?: lastError
             if (!shownError.isNullOrBlank()) {
-                Text(
-                    text = shownError,
-                    color = Color(0xFFB3261E),
-                    fontSize = (13 * scale).sp
-                )
+                Text(text = shownError, color = Color(0xFFB3261E), fontSize = (13 * scale).sp)
+            }
+
+            // Manual "Download All" button when 2+ tracks are fetched
+            if (downloadableResults.size >= 2) {
+                Button(
+                    onClick = { onDownloadMany(downloadableResults) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaroonDeep),
+                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "  Download All (${downloadableResults.size})",
+                        fontSize = (14 * scale).sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
 
             if (results.isNotEmpty()) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
+                        .heightIn(max = 340.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(results, key = { it.id }) { song ->
@@ -292,10 +335,7 @@ fun AddBhajanSheet(
                                         }
                                     }
                                     pct != null -> {
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = BadgeGoldBg
-                                        ) {
+                                        Surface(shape = RoundedCornerShape(10.dp), color = BadgeGoldBg) {
                                             Text(
                                                 text = "$pct%",
                                                 fontSize = (12 * scale).sp,
@@ -312,11 +352,7 @@ fun AddBhajanSheet(
                                             colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
                                         ) {
                                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Text(
-                                                text = " ${s.saveOffline}",
-                                                fontSize = (12 * scale).sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            Text(" ${s.saveOffline}", fontSize = (12 * scale).sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -326,7 +362,6 @@ fun AddBhajanSheet(
                 }
             }
 
-            // Offline fallback: Import existing audio files from phone
             OutlinedButton(
                 onClick = { onImportFromPhone() },
                 shape = RoundedCornerShape(14.dp),

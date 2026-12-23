@@ -153,7 +153,9 @@ class MainActivity : ComponentActivity() {
                             savedIds = savedIds,
                             activeProgress = activeProgress,
                             lastError = lastDownloadError,
+                            onFetchMetadata = { id -> downloader.fetchMetadataForId(id) },
                             onDownloadSong = { downloader.enqueueDownload(it) },
+                            onDownloadMany = { downloader.enqueueMany(it) },
                             onImportFromPhone = { importLauncher.launch(arrayOf("audio/*")) },
                             onClearError = { downloader.clearError() },
                             onDismiss = { showAdd = false }
