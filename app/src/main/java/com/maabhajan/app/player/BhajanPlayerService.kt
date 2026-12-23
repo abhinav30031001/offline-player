@@ -50,7 +50,7 @@ class BhajanPlayerService : MediaSessionService() {
                     controller: MediaSession.ControllerInfo
                 ): MediaSession.ConnectionResult {
                     val isTrusted = controller.packageName == packageName ||
-                        packageValidator.isKnownCaller(controller.packageName, controller.uid)
+                        packageValidator.isTrusted(controller)
                     if (!isTrusted) {
                         return MediaSession.ConnectionResult.reject()
                     }
