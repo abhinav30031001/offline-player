@@ -1,7 +1,9 @@
 package com.maabhajan.app.data.local
 
 import android.content.Context
+import androidx.annotation.Keep
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import com.maabhajan.app.data.model.AppLanguage
 import com.maabhajan.app.data.model.AppPrefs
 import com.maabhajan.app.data.model.Bhajan
@@ -25,16 +27,18 @@ class BhajanLibraryStore(
     val audioDir: File = File(baseDir, "bhajans").apply { mkdirs() }
     val thumbDir: File = File(baseDir, "thumbs").apply { mkdirs() }
 
+    @Keep
     private data class CatalogEnvelope(
-        val version: Int = 1,
-        val bhajans: List<Bhajan> = emptyList(),
-        val prefs: AppPrefs = AppPrefs()
+        @SerializedName("version") val version: Int = 1,
+        @SerializedName("bhajans") val bhajans: List<Bhajan> = emptyList(),
+        @SerializedName("prefs") val prefs: AppPrefs = AppPrefs()
     )
 
     private val _bhajans = MutableStateFlow<List<Bhajan>>(emptyList())
     val bhajans: StateFlow<List<Bhajan>> = _bhajans.asStateFlow()
 
     private val _prefs = MutableStateFlow(AppPrefs())
+    private var loadSucceeded = false
     val prefs: StateFlow<AppPrefs> = _prefs.asStateFlow()
 
     init {
@@ -45,6 +49,7 @@ class BhajanLibraryStore(
         if (!libraryFile.exists()) {
             _bhajans.value = emptyList()
             _prefs.value = AppPrefs()
+            loadSucceeded = true
             return@synchronized
         }
         try {
@@ -52,6 +57,7 @@ class BhajanLibraryStore(
             val env = gson.fromJson(raw, CatalogEnvelope::class.java)
             _bhajans.value = (env?.bhajans ?: emptyList()).sortedBy { it.orderIndex }
             _prefs.value = env?.prefs ?: AppPrefs()
+            loadSucceeded = true
         } catch (_: Exception) {
             _bhajans.value = emptyList()
             _prefs.value = AppPrefs()
@@ -136,20 +142,32 @@ class BhajanLibraryStore(
         }
     }
 
-    /** Removes leftover .part downloads and unreferenced audio/thumbnail files. */
+    /**
+     * Safely removes leftover .part temp files.
+     * Never deletes real audio/thumbnail files on startup if the catalog failed to parse
+     * or came back empty while library.json exists (protects user data across R8 updates).
+     */
     fun cleanupOrphans() = synchronized(lock) {
+        runCatching {
+            audioDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".part")) f.delete()
+            }
+            thumbDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".part")) f.delete()
+            }
+        }
+        if (!loadSucceeded) return@synchronized
+        if (_bhajans.value.isEmpty() && libraryFile.exists() && libraryFile.length() > 64L) {
+            return@synchronized
+        }
         val activeAudio = _bhajans.value.mapNotNull { runCatching { File(it.localPath).canonicalPath }.getOrNull() }.toSet()
         val activeThumbs = _bhajans.value.mapNotNull { it.localThumbPath?.let { p -> runCatching { File(p).canonicalPath }.getOrNull() } }.toSet()
         runCatching {
             audioDir.listFiles()?.forEach { f ->
-                if (f.isFile && (f.name.endsWith(".part") || f.canonicalPath !in activeAudio)) {
-                    f.delete()
-                }
+                if (f.isFile && f.canonicalPath !in activeAudio) f.delete()
             }
             thumbDir.listFiles()?.forEach { f ->
-                if (f.isFile && (f.name.endsWith(".part") || f.canonicalPath !in activeThumbs)) {
-                    f.delete()
-                }
+                if (f.isFile && f.canonicalPath !in activeThumbs) f.delete()
             }
         }
     }
