@@ -228,9 +228,10 @@ class BhajanDownloadManager(
         }
         var downloaded = 0L
         var lastPct = 0
+        var stopLoop = false
         FileOutputStream(dest).use { output ->
             val buffer = ByteArray(IO_BUFFER_BYTES)
-            while (downloaded < totalSize) {
+            while (downloaded < totalSize && !stopLoop) {
                 val end = (downloaded + CHUNK_SIZE_BYTES - 1L).coerceAtMost(totalSize - 1L)
                 val req = Request.Builder()
                     .url(url)
@@ -261,7 +262,7 @@ class BhajanDownloadManager(
                         throw IOException("Download stalled before completing")
                     }
                     // If server ignored Range and sent full 200 body, stop loop
-                    if (resp.code == 200) break
+                    if (resp.code == 200) stopLoop = true
                 }
             }
             output.fd.sync()
