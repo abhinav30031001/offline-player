@@ -249,6 +249,18 @@ fun AddBhajanSheet(
         }
     }
 
+    fun friendlyErrorMessage(raw: String?): String {
+        val msg = raw.orEmpty()
+        val lower = msg.lowercase()
+        return if (lower.contains("bot") || lower.contains("login_required") || lower.contains("sign in")) {
+            s.botCheckHint
+        } else if (msg.isBlank()) {
+            s.noResultsHint
+        } else {
+            msg
+        }
+    }
+
     fun stopPreview() {
         previewToken++
         previewJob?.cancel()
@@ -307,18 +319,6 @@ fun AddBhajanSheet(
                     previewLoading = false
                 }
             }
-        }
-    }
-
-    fun friendlyErrorMessage(raw: String?): String {
-        val msg = raw.orEmpty()
-        val lower = msg.lowercase()
-        return if (lower.contains("bot") || lower.contains("login_required") || lower.contains("sign in")) {
-            s.botCheckHint
-        } else if (msg.isBlank()) {
-            s.noResultsHint
-        } else {
-            msg
         }
     }
 
