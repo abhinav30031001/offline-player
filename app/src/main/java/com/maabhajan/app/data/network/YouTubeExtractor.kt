@@ -179,6 +179,139 @@ object YouTubeExtractor {
         out
     }
 
+    private const val WEB_SEARCH_URL = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+    private const val WEB_CLIENT_VERSION = "2.20261201.00.00"
+
+    /**
+     * Regular YouTube search (ported from MeTube) so Mom sees every bhajan, katha,
+     * pravachan, temple aarti, 108 jaap, and smaller devotional channel — not just
+     * YouTube Music "Songs". Skips live streams, upcoming premieres, and Shorts.
+     */
+    suspend fun searchYouTubeVideos(query: String): List<Song> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        try {
+            val visitorData = VisionOsPlayerClient.getOrFetchVisitorData()
+            val clientJson = JsonObject().apply {
+                addProperty("clientName", "WEB")
+                addProperty("clientVersion", WEB_CLIENT_VERSION)
+                addProperty("platform", "DESKTOP")
+                addProperty("hl", VisionOsProfile.getDeviceHl())
+                addProperty("gl", VisionOsProfile.getDeviceGl().ifBlank { "IN" })
+                if (!visitorData.isNullOrBlank()) {
+                    addProperty("visitorData", visitorData)
+                }
+            }
+            val body = JsonObject().apply {
+                add("context", baseContext(clientJson))
+                addProperty("query", trimmed)
+            }
+            val headers = buildMap {
+                put("User-Agent", YoutubeRequests.FIREFOX_UA)
+                put("Origin", "https://www.youtube.com")
+                put("Referer", "https://www.youtube.com/")
+                put("X-YouTube-Client-Name", "1")
+                put("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                if (!visitorData.isNullOrBlank()) {
+                    put("X-Goog-Visitor-Id", visitorData)
+                }
+            }
+            val root = parseObject(postJson(WEB_SEARCH_URL, body, headers)) ?: return@withContext emptyList()
+            val results = mutableListOf<Song>()
+            val seen = HashSet<String>()
+            collectYouTubeVideoRenderers(root, results, seen)
+            if (results.isNotEmpty()) {
+                results.take(30)
+            } else {
+                // Fallback to YouTube Music search if WEB search returns empty
+                searchSongs(trimmed)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "WEB search failed: ${e.javaClass.simpleName}")
+            searchSongs(trimmed)
+        }
+    }
+
+    private fun webTextOf(el: JsonElement?): String? {
+        if (el == null || el.isJsonNull) return null
+        if (el.isJsonPrimitive) return el.asString.takeIf { it.isNotBlank() }
+        if (!el.isJsonObject) return null
+        val obj = el.asJsonObject
+        obj.str("simpleText")?.takeIf { it.isNotBlank() }?.let { return it }
+        val runs = obj.arr("runs") ?: return null
+        val sb = StringBuilder()
+        for (item in runs) {
+            if (item.isJsonObject) {
+                item.asJsonObject.str("text")?.let { sb.append(it) }
+            }
+        }
+        return sb.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun collectYouTubeVideoRenderers(
+        el: JsonElement?,
+        out: MutableList<Song>,
+        seen: MutableSet<String>
+    ) {
+        if (el == null || el.isJsonNull || out.size >= 40) return
+        if (el.isJsonArray) {
+            for (child in el.asJsonArray) {
+                collectYouTubeVideoRenderers(child, out, seen)
+            }
+            return
+        }
+        if (!el.isJsonObject) return
+        val obj = el.asJsonObject
+        val vr = obj.obj("videoRenderer")
+        if (vr != null) {
+            parseYouTubeVideoRenderer(vr)?.let { song ->
+                if (seen.add(song.id)) out.add(song)
+            }
+            return
+        }
+        for ((_, value) in obj.entrySet()) {
+            collectYouTubeVideoRenderers(value, out, seen)
+        }
+    }
+
+    private fun parseYouTubeVideoRenderer(r: JsonObject): Song? {
+        val id = r.str("videoId")?.takeIf { it.length == 11 } ?: return null
+        val title = webTextOf(r.get("title")) ?: return null
+        val channel = webTextOf(r.get("ownerText"))
+            ?: webTextOf(r.get("longBylineText"))
+            ?: webTextOf(r.get("shortBylineText"))
+            ?: "YouTube"
+        val durationText = webTextOf(r.get("lengthText")) ?: ""
+        val viewText = webTextOf(r.get("shortViewCountText")) ?: webTextOf(r.get("viewCountText")) ?: ""
+        if (r.has("upcomingEventData") || durationText.equals("UPCOMING", ignoreCase = true)) return null
+        if (durationText.equals("LIVE", ignoreCase = true) || viewText.contains("watching", ignoreCase = true)) return null
+
+        val navEp = r.obj("navigationEndpoint")
+        val navUrl = navEp?.obj("commandMetadata")?.obj("webCommandMetadata")?.str("url") ?: ""
+        val hasShortsOverlay = r.arr("thumbnailOverlays")?.any { ov ->
+            ov.takeIf { it.isJsonObject }?.asJsonObject
+                ?.obj("thumbnailOverlayTimeStatusRenderer")
+                ?.str("style")
+                ?.equals("SHORTS", ignoreCase = true) == true
+        } == true
+        if (navEp?.has("reelWatchEndpoint") == true || navUrl.contains("/shorts/", ignoreCase = true) || hasShortsOverlay) {
+            return null
+        }
+
+        val durationSec = parseDuration(durationText) ?: 0L
+        // Data-saver thumbnail (crisp on 16:9 mobile cards, much smaller than maxresdefault)
+        val thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+        return Song(
+            id = id,
+            title = title,
+            artist = channel,
+            durationSeconds = durationSec,
+            thumbnailUrl = thumb
+        )
+    }
+
     suspend fun searchSongs(query: String): List<Song> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()

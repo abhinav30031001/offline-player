@@ -3,6 +3,17 @@ package com.maabhajan.app.ui.sheets
 import android.app.Activity
 import android.content.Intent
 import android.speech.RecognizerIntent
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -45,6 +56,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -58,10 +71,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +100,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.maabhajan.app.data.model.Song
 import com.maabhajan.app.data.network.AppUpdater
 import com.maabhajan.app.data.network.YouTubeExtractor
@@ -93,8 +109,10 @@ import com.maabhajan.app.data.network.YouTubeLinkParser
 import com.maabhajan.app.ui.components.formatDurationSec
 import com.maabhajan.app.ui.strings.LocalAppStrings
 import com.maabhajan.app.ui.theme.BadgeGoldBg
-import com.maabhajan.app.ui.theme.CreamBackground
 import com.maabhajan.app.ui.theme.CreamBorder
+import com.maabhajan.app.ui.theme.CreamCard
+import com.maabhajan.app.ui.theme.MaroonCardEnd
+import com.maabhajan.app.ui.theme.MaroonCardStart
 import com.maabhajan.app.ui.theme.LocalFontScale
 import com.maabhajan.app.ui.theme.MaroonDeep
 import com.maabhajan.app.ui.theme.OfflineGreen
@@ -126,6 +144,28 @@ private val DISCOVER_CATEGORIES = listOf(
     BhajanCategory("katha", "कथा", "Katha", "bhagwat katha pravachan")
 )
 
+/** Session-scoped cache (15-min TTL) so reopening Add doesn't burn data re-fetching categories. */
+private object DiscoverFeedCache {
+    private const val TTL_MS = 15L * 60L * 1000L
+    private data class Entry(val songs: List<Song>, val savedAtMs: Long)
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+
+    fun get(categoryId: String): List<Song>? {
+        val entry = cache[categoryId] ?: return null
+        if (System.currentTimeMillis() - entry.savedAtMs > TTL_MS) {
+            cache.remove(categoryId)
+            return null
+        }
+        return entry.songs
+    }
+
+    fun put(categoryId: String, songs: List<Song>) {
+        if (songs.isNotEmpty()) {
+            cache[categoryId] = Entry(songs, System.currentTimeMillis())
+        }
+    }
+}
+
 /**
  * Full-screen YouTube-style Discover & Download screen.
  * The ONLY screen in Maa Bhajan that uses the internet.
@@ -154,6 +194,7 @@ fun AddBhajanSheet(
     val s = LocalAppStrings.current
     val scale = LocalFontScale.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -166,7 +207,108 @@ fun AddBhajanSheet(
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var searchToken by remember { mutableIntStateOf(0) }
     var lastRequestedAction by remember { mutableStateOf<Pair<String, String?>?>(null) }
-    val categoryCache = remember { mutableStateMapOf<String, List<Song>>() }
+
+    // Inline streaming preview player (uses Android audio focus to pause offline playback)
+    val previewPlayer = remember(context) {
+        buildDataSaverPreviewPlayer(context)
+    }
+    var previewSong by remember { mutableStateOf<Song?>(null) }
+    var previewLoading by remember { mutableStateOf(false) }
+    var previewPlaying by remember { mutableStateOf(false) }
+    var previewJob by remember { mutableStateOf<Job?>(null) }
+    var previewToken by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(previewPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                previewPlaying = isPlaying
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    previewPlaying = false
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                previewPlaying = false
+                previewLoading = false
+                previewSong = null
+                searchError = if (s.isHindi) {
+                    "प्रीव्यू चलाने में दिक्कत आई। इंटरनेट जांचें या फिर कोशिश करें।"
+                } else {
+                    "Preview playback failed. Check internet or try again."
+                }
+            }
+        }
+        previewPlayer.addListener(listener)
+        onDispose {
+            previewJob?.cancel()
+            previewPlayer.removeListener(listener)
+            previewPlayer.release()
+        }
+    }
+
+    fun stopPreview() {
+        previewToken++
+        previewJob?.cancel()
+        previewPlayer.stop()
+        previewPlayer.clearMediaItems()
+        previewSong = null
+        previewLoading = false
+        previewPlaying = false
+    }
+
+    fun togglePreview(song: Song) {
+        if (previewSong?.id == song.id) {
+            if (previewLoading) {
+                stopPreview()
+                return
+            }
+            if (previewPlayer.isPlaying) {
+                previewPlayer.pause()
+            } else {
+                previewPlayer.play()
+            }
+            return
+        }
+        previewJob?.cancel()
+        val token = ++previewToken
+        previewSong = song
+        previewLoading = true
+        previewPlaying = false
+        previewPlayer.stop()
+        previewPlayer.clearMediaItems()
+        previewJob = scope.launch {
+            try {
+                val resolved = YouTubeExtractor.resolveAudioStream(
+                    videoId = song.id,
+                    progressiveOnly = true
+                )
+                if (token != previewToken) return@launch
+                if (resolved == null) {
+                    searchError = if (s.isHindi) {
+                        "इस भजन का प्रीव्यू अभी नहीं चला। फिर कोशिश करें।"
+                    } else {
+                        "Could not play preview right now. Please try again."
+                    }
+                    stopPreview()
+                    return@launch
+                }
+                startPreviewPlayback(previewPlayer, resolved.url, resolved.userAgent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (token != previewToken) return@launch
+                searchError = friendlyErrorMessage(e.message)
+                stopPreview()
+            } finally {
+                if (token == previewToken) {
+                    previewLoading = false
+                }
+            }
+        }
+    }
 
     fun friendlyErrorMessage(raw: String?): String {
         val msg = raw.orEmpty()
@@ -191,7 +333,7 @@ fun AddBhajanSheet(
         lastRequestedAction = "ids" to ids.joinToString(",")
         searchJob = scope.launch {
             try {
-                val fetched = ids.map { id -> async { onFetchMetadata(id) } }.awaitAll()
+                val fetched = ids.distinct().map { id -> async { onFetchMetadata(id) } }.awaitAll().distinctBy { it.id }
                 if (token != searchToken) return@launch
                 results = fetched
                 if (fetched.isEmpty()) {
@@ -228,7 +370,7 @@ fun AddBhajanSheet(
         lastRequestedAction = q to categoryId
 
         if (categoryId != null && useCache) {
-            val cached = categoryCache[categoryId]
+            val cached = DiscoverFeedCache.get(categoryId)
             if (!cached.isNullOrEmpty()) {
                 searchToken++
                 results = cached
@@ -242,11 +384,11 @@ fun AddBhajanSheet(
         searching = true
         searchJob = scope.launch {
             try {
-                val found = YouTubeExtractor.searchSongs(q)
+                val found = YouTubeExtractor.searchYouTubeVideos(q).distinctBy { it.id }
                 if (token != searchToken) return@launch
                 results = found
                 if (categoryId != null && found.isNotEmpty()) {
-                    categoryCache[categoryId] = found
+                    DiscoverFeedCache.put(categoryId, found)
                 }
                 if (found.isEmpty()) {
                     searchError = s.noResultsHint
@@ -328,7 +470,7 @@ fun AddBhajanSheet(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = CreamBackground
+            color = Color.White
         ) {
             Column(
                 modifier = Modifier
@@ -356,7 +498,7 @@ fun AddBhajanSheet(
                     // Rounded search pill (familiar YouTube shape)
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = Color(0xFFF2ECE1),
+                        color = Color(0xFFF2F2F2),
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
@@ -465,8 +607,8 @@ fun AddBhajanSheet(
                                 query = ""
                                 runSearch(cat.searchQuery, categoryId = cat.id, useCache = true)
                             },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) MaroonDeep else Color(0xFFF2ECE1)
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) Color(0xFF0F0F0F) else Color(0xFFF2F2F2)
                         ) {
                             Text(
                                 text = if (s.isHindi) cat.labelHi else cat.labelEn,
@@ -480,7 +622,7 @@ fun AddBhajanSheet(
                     }
                 }
 
-                HorizontalDivider(color = CreamBorder, thickness = 1.dp)
+                HorizontalDivider(color = Color(0xFFE5E5E5), thickness = 1.dp)
 
                 // Active downloads pill indicator
                 if (activeProgress.isNotEmpty()) {
@@ -520,8 +662,8 @@ fun AddBhajanSheet(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // In-sheet Update banner (only when available)
                     if (availableUpdate != null) {
@@ -718,19 +860,116 @@ fun AddBhajanSheet(
                         items(results, key = { it.id }) { song ->
                             val isSaved = song.id in savedIds
                             val pct = activeProgress[song.id]
+                            val isThisPreview = previewSong?.id == song.id
                             YouTubeStyleBhajanCard(
                                 song = song,
                                 isSaved = isSaved,
                                 progressPct = pct,
+                                isPreviewing = isThisPreview,
+                                isPreviewLoading = isThisPreview && previewLoading,
+                                isPreviewPlaying = isThisPreview && previewPlaying,
                                 scale = scale,
                                 saveLabel = s.saveOffline,
                                 savedLabel = s.savedOffline,
+                                onCardClick = { togglePreview(song) },
                                 onSaveClick = {
                                     if (!isSaved && pct == null) {
                                         onDownloadSong(song)
                                     }
                                 }
                             )
+                        }
+                    }
+                }
+
+                // Sticky mini preview bar so Mom can listen before tapping Save
+                val activePreview = previewSong
+                if (activePreview != null) {
+                    val previewSaved = activePreview.id in savedIds
+                    val previewPct = activeProgress[activePreview.id]
+                    Surface(
+                        color = Color.Transparent,
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(listOf(MaroonCardStart, MaroonCardEnd))
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AsyncImage(
+                                model = activePreview.thumbnailUrl,
+                                contentDescription = activePreview.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(BadgeGoldBg)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activePreview.title,
+                                    color = Color.White,
+                                    fontSize = (13.5f * scale).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        previewLoading -> if (s.isHindi) "लोड हो रहा है..." else "Loading preview..."
+                                        previewPlaying -> if (s.isHindi) "प्रीव्यू चल रहा है" else "Playing preview"
+                                        else -> if (s.isHindi) "रुका हुआ" else "Paused"
+                                    },
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = (11.5f * scale).sp,
+                                    maxLines = 1
+                                )
+                            }
+                            IconButton(
+                                onClick = { togglePreview(activePreview) },
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                            ) {
+                                if (previewLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (previewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play/Pause preview",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            if (!previewSaved && previewPct == null) {
+                                Button(
+                                    onClick = { onDownloadSong(activePreview) },
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(s.saveOffline, fontSize = (12 * scale).sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else if (previewSaved) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(22.dp))
+                            }
+                            IconButton(onClick = { stopPreview() }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close preview", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -744,18 +983,33 @@ private fun YouTubeStyleBhajanCard(
     song: Song,
     isSaved: Boolean,
     progressPct: Int?,
+    isPreviewing: Boolean,
+    isPreviewLoading: Boolean,
+    isPreviewPlaying: Boolean,
     scale: Float,
     saveLabel: String,
     savedLabel: String,
+    onCardClick: () -> Unit,
     onSaveClick: () -> Unit
 ) {
+    val thumbContext = LocalContext.current
+    val thumbRequest = remember(song.thumbnailUrl, thumbContext) {
+        ImageRequest.Builder(thumbContext)
+            .data(song.thumbnailUrl)
+            .size(480, 270)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .crossfade(true)
+            .build()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.White)
-            .clickable(enabled = !isSaved && progressPct == null, onClick = onSaveClick)
+            .background(if (isPreviewing) Color(0xFFFFF8EE) else Color.White)
+            .clickable(onClick = onCardClick)
     ) {
-        // Full-width 16:9 thumbnail with dark duration badge in bottom-right (classic YouTube look)
+        Column(modifier = Modifier.fillMaxWidth()) {
+        // Rounded 16:9 thumbnail with gradient scrim & duration badge
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -763,14 +1017,50 @@ private fun YouTubeStyleBhajanCard(
                 .background(BadgeGoldBg)
         ) {
             AsyncImage(
-                model = song.thumbnailUrl,
+                model = thumbRequest,
                 contentDescription = song.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0x88000000))
+                        )
+                    )
+            )
+            // Center play/pause preview button (tapping card streams preview, never auto-downloads)
+            Surface(
+                shape = CircleShape,
+                color = if (isPreviewing) MaroonDeep.copy(alpha = 0.85f) else Color(0x88000000),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(54.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isPreviewLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.5.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPreviewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Preview",
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+            }
             if (song.durationSeconds > 0L) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(4.dp),
                     color = Color(0xCC000000),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -829,8 +1119,8 @@ private fun YouTubeStyleBhajanCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = song.title,
-                    fontSize = (15.5f * scale).sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = (15f * scale).sp,
+                    fontWeight = FontWeight.Medium,
                     color = TextPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -931,8 +1221,8 @@ private fun YouTubeStyleBhajanCard(
                     .padding(horizontal = 12.dp)
             )
         }
-        Spacer(modifier = Modifier.height(14.dp))
-        HorizontalDivider(color = CreamBorder.copy(alpha = 0.6f), thickness = 6.dp)
+        Spacer(modifier = Modifier.height(6.dp))
+        }
     }
 }
 
@@ -972,8 +1262,8 @@ private fun ChannelInitialBadge(
 
 @Composable
 private fun ShimmerBhajanCard() {
-    val base = Color(0xFFEDE4D5)
-    val highlight = Color(0xFFFFFBF4)
+    val base = Color(0xFFE8E8E8)
+    val highlight = Color(0xFFF6F6F6)
     val transition = rememberInfiniteTransition(label = "bhajan_shimmer")
     val translate by transition.animateFloat(
         initialValue = 0f,
@@ -994,6 +1284,7 @@ private fun ShimmerBhajanCard() {
             .fillMaxWidth()
             .background(Color.White)
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1039,7 +1330,41 @@ private fun ShimmerBhajanCard() {
                     .background(brush)
             )
         }
-        Spacer(modifier = Modifier.height(14.dp))
-        HorizontalDivider(color = CreamBorder.copy(alpha = 0.6f), thickness = 6.dp)
+        Spacer(modifier = Modifier.height(4.dp))
+        }
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun buildDataSaverPreviewPlayer(context: android.content.Context): ExoPlayer {
+    val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            /* minBufferMs = */ 5_000,
+            /* maxBufferMs = */ 12_000,
+            /* bufferForPlaybackMs = */ 1_500,
+            /* bufferForPlaybackAfterRebufferMs = */ 2_500
+        )
+        .build()
+    return ExoPlayer.Builder(context)
+        .setLoadControl(loadControl)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(),
+            true
+        )
+        .build()
+}
+
+@OptIn(UnstableApi::class)
+private fun startPreviewPlayback(player: ExoPlayer, url: String, userAgent: String) {
+    val dataSourceFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(userAgent)
+        .setAllowCrossProtocolRedirects(true)
+    val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+        .createMediaSource(MediaItem.fromUri(url))
+    player.setMediaSource(mediaSource)
+    player.prepare()
+    player.playWhenReady = true
 }
