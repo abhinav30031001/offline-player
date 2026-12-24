@@ -6,6 +6,7 @@ import androidx.compose.runtime.compositionLocalOf
 import com.maabhajan.app.data.model.AppLanguage
 
 data class AppStrings(
+    val isHindi: Boolean,
     val appTitle: String,
     val offlineSubtitle: String,
     val addButton: String,
@@ -33,6 +34,11 @@ data class AppStrings(
     val save: String,
     val addSheetTitle: String,
     val searchYouTubeHint: String,
+    val voiceSearchPrompt: String,
+    val retry: String,
+    val botCheckHint: String,
+    val noResultsHint: String,
+    val downloadAll: String,
     val saveOffline: String,
     val savedOffline: String,
     val importFromPhone: String,
@@ -43,6 +49,7 @@ data class AppStrings(
 )
 
 val HindiStrings = AppStrings(
+    isHindi = true,
     appTitle = "अनीता माँ के भजन",
     offlineSubtitle = "ऑफ़लाइन • फ़ोन में सेव",
     addButton = "जोड़ें",
@@ -69,7 +76,12 @@ val HindiStrings = AppStrings(
     renameTitle = "भजन का नया नाम",
     save = "सेव करें",
     addSheetTitle = "नया भजन जोड़ें",
-    searchYouTubeHint = "यूट्यूब पर भजन खोजें...",
+    searchYouTubeHint = "भजन बोलें या खोजें...",
+    voiceSearchPrompt = "भजन का नाम बोलें...",
+    retry = "फिर कोशिश करें",
+    botCheckHint = "यूट्यूब ने अभी रोका है। कृपया Airplane Mode एक बार बंद-चालू करके फिर कोशिश करें।",
+    noResultsHint = "कोई भजन नहीं मिला। इंटरनेट जांचें या दूसरा नाम खोजें।",
+    downloadAll = "सभी सेव करें",
     saveOffline = "सेव करें",
     savedOffline = "सेव हो गया",
     importFromPhone = "फ़ोन से ऑडियो जोड़ें",
@@ -80,6 +92,7 @@ val HindiStrings = AppStrings(
 )
 
 val EnglishStrings = AppStrings(
+    isHindi = false,
     appTitle = "Anita Maa's Bhajans",
     offlineSubtitle = "Offline • Saved on phone",
     addButton = "Add",
@@ -106,7 +119,12 @@ val EnglishStrings = AppStrings(
     renameTitle = "Rename Bhajan",
     save = "Save",
     addSheetTitle = "Add Bhajan",
-    searchYouTubeHint = "Search bhajan on YouTube...",
+    searchYouTubeHint = "Search or speak bhajan...",
+    voiceSearchPrompt = "Speak bhajan name...",
+    retry = "Try again",
+    botCheckHint = "YouTube paused requests briefly. Toggle Airplane Mode on/off and tap Try again.",
+    noResultsHint = "No results found. Check internet or try another name.",
+    downloadAll = "Save All",
     saveOffline = "Save",
     savedOffline = "Saved",
     importFromPhone = "Import audio from phone",
