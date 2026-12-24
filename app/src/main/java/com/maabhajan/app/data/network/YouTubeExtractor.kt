@@ -187,9 +187,22 @@ object YouTubeExtractor {
      * pravachan, temple aarti, 108 jaap, and smaller devotional channel — not just
      * YouTube Music "Songs". Skips live streams, upcoming premieres, and Shorts.
      */
-    suspend fun searchYouTubeVideos(query: String): List<Song> = withContext(Dispatchers.IO) {
+    data class YouTubeSearchPage(
+        val songs: List<Song>,
+        val continuation: String? = null
+    )
+
+    suspend fun searchYouTubeVideos(query: String): List<Song> =
+        searchYouTubePage(query, continuation = null).songs
+
+    suspend fun searchYouTubePage(
+        query: String,
+        continuation: String? = null
+    ): YouTubeSearchPage = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return@withContext emptyList()
+        if (trimmed.isEmpty() && continuation.isNullOrBlank()) {
+            return@withContext YouTubeSearchPage(emptyList(), null)
+        }
         try {
             val visitorData = VisionOsPlayerClient.getOrFetchVisitorData()
             val clientJson = JsonObject().apply {
@@ -204,7 +217,11 @@ object YouTubeExtractor {
             }
             val body = JsonObject().apply {
                 add("context", baseContext(clientJson))
-                addProperty("query", trimmed)
+                if (!continuation.isNullOrBlank()) {
+                    addProperty("continuation", continuation)
+                } else {
+                    addProperty("query", trimmed)
+                }
             }
             val headers = buildMap {
                 put("User-Agent", YoutubeRequests.FIREFOX_UA)
@@ -216,22 +233,68 @@ object YouTubeExtractor {
                     put("X-Goog-Visitor-Id", visitorData)
                 }
             }
-            val root = parseObject(postJson(WEB_SEARCH_URL, body, headers)) ?: return@withContext emptyList()
+            val root = parseObject(postJson(WEB_SEARCH_URL, body, headers))
+                ?: return@withContext YouTubeSearchPage(emptyList(), null)
             val results = mutableListOf<Song>()
             val seen = HashSet<String>()
             collectYouTubeVideoRenderers(root, results, seen)
-            if (results.isNotEmpty()) {
-                results.take(30)
+            val nextToken = extractContinuationToken(root)
+            if (results.isNotEmpty() || !continuation.isNullOrBlank()) {
+                YouTubeSearchPage(results.take(30), nextToken)
             } else {
-                // Fallback to YouTube Music search if WEB search returns empty
-                searchSongs(trimmed)
+                // Fallback to YouTube Music search if first WEB search page returns empty
+                YouTubeSearchPage(searchSongs(trimmed), null)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "WEB search failed: ${e.javaClass.simpleName}")
-            searchSongs(trimmed)
+            if (continuation.isNullOrBlank()) {
+                YouTubeSearchPage(searchSongs(trimmed), null)
+            } else {
+                YouTubeSearchPage(emptyList(), null)
+            }
         }
+    }
+
+    private fun extractContinuationToken(el: JsonElement?): String? {
+        val tokens = mutableListOf<String>()
+        fun collect(node: JsonElement?) {
+            if (node == null || node.isJsonNull) return
+            when {
+                node.isJsonObject -> {
+                    val obj = node.asJsonObject
+                    obj.obj("continuationItemRenderer")?.let { cir ->
+                        findContinuationToken(cir)?.let { tokens.add(it) }
+                    }
+                    for ((_, v) in obj.entrySet()) collect(v)
+                }
+                node.isJsonArray -> node.asJsonArray.forEach { collect(it) }
+            }
+        }
+        collect(el)
+        return tokens.lastOrNull()
+    }
+
+    private fun findContinuationToken(el: JsonElement?): String? {
+        if (el == null || el.isJsonNull) return null
+        when {
+            el.isJsonObject -> {
+                val obj = el.asJsonObject
+                obj.obj("continuationCommand")?.str("token")?.takeIf { it.isNotBlank() }?.let { return it }
+                obj.obj("nextContinuationData")?.str("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+                obj.obj("reloadContinuationItemsCommand")?.str("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+                for ((_, v) in obj.entrySet()) {
+                    findContinuationToken(v)?.let { return it }
+                }
+            }
+            el.isJsonArray -> {
+                for (item in el.asJsonArray) {
+                    findContinuationToken(item)?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     private fun webTextOf(el: JsonElement?): String? {

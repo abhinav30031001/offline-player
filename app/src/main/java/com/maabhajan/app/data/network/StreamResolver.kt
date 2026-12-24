@@ -261,7 +261,10 @@ internal object VisionOsPlayerClient {
                                 ExtractorPrefs.setVisitorData(respVisitor)
                                 return queryPlayer(videoId, respVisitor, retryDepth = retryDepth + 1)
                             }
-                            recordTierWideFailure()
+                            Log.w(TAG, "BOT_CHECK hit — rotating visionOS visitorData immediately")
+                            ExtractorPrefs.clearVisitorData()
+                            inMemoryVisitorData = null
+                            consecutiveTierWideFailures.set(0)
                             return PlayerQueryResult.TierWide("$status: $reason")
                         }
                         PlayabilityClassifier.Kind.VIDEO_SPECIFIC ->
@@ -864,7 +867,10 @@ internal object AndroidVrPlayerClient {
                                 ExtractorPrefs.setAndroidVrVisitorData(respVisitor)
                                 return queryPlayer(videoId, respVisitor, retryDepth = retryDepth + 1)
                             }
-                            recordTierWideFailure()
+                            Log.w(TAG, "BOT_CHECK hit — rotating Android VR visitorData immediately")
+                            ExtractorPrefs.clearAndroidVrVisitorData()
+                            inMemoryVisitorData = null
+                            consecutiveTierWideFailures.set(0)
                             return PlayerQueryResult.TierWide("$status: $reason")
                         }
                         PlayabilityClassifier.Kind.VIDEO_SPECIFIC ->

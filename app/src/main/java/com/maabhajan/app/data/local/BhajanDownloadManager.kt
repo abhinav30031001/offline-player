@@ -217,6 +217,9 @@ class BhajanDownloadManager(
             var activePart: File? = null
             try {
                 concurrencyLimit.withPermit {
+                    if (_activeProgress.value.size > 1) {
+                        kotlinx.coroutines.delay(kotlin.random.Random.nextLong(1_200L, 2_600L))
+                    }
                     val resolved = YouTubeExtractor.resolveAudioStream(song.id, progressiveOnly = true)
                         ?: throw IOException("Could not resolve audio stream for ${song.title}")
                     if (resolved.url.contains(".m3u8", ignoreCase = true) ||
@@ -462,7 +465,7 @@ class BhajanDownloadManager(
     }
 
     companion object {
-        private const val MAX_CONCURRENT_DOWNLOADS = 3
+        private const val MAX_CONCURRENT_DOWNLOADS = 1
         private const val CHUNK_SIZE_BYTES = 2L * 1024L * 1024L // 2 MB Range chunks bypass YT throttling
         private const val IO_BUFFER_BYTES = 64 * 1024 // 64 KB buffer
         private const val MAX_AUDIO_BYTES = 250L * 1024L * 1024L

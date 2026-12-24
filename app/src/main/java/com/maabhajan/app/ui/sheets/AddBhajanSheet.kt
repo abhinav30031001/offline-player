@@ -54,11 +54,13 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
@@ -68,6 +70,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,9 +79,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,6 +129,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -147,21 +154,21 @@ private val DISCOVER_CATEGORIES = listOf(
 /** Session-scoped cache (15-min TTL) so reopening Add doesn't burn data re-fetching categories. */
 private object DiscoverFeedCache {
     private const val TTL_MS = 15L * 60L * 1000L
-    private data class Entry(val songs: List<Song>, val savedAtMs: Long)
+    private data class Entry(val page: YouTubeExtractor.YouTubeSearchPage, val savedAtMs: Long)
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Entry>()
 
-    fun get(categoryId: String): List<Song>? {
+    fun get(categoryId: String): YouTubeExtractor.YouTubeSearchPage? {
         val entry = cache[categoryId] ?: return null
         if (System.currentTimeMillis() - entry.savedAtMs > TTL_MS) {
             cache.remove(categoryId)
             return null
         }
-        return entry.songs
+        return entry.page
     }
 
-    fun put(categoryId: String, songs: List<Song>) {
-        if (songs.isNotEmpty()) {
-            cache[categoryId] = Entry(songs, System.currentTimeMillis())
+    fun put(categoryId: String, page: YouTubeExtractor.YouTubeSearchPage) {
+        if (page.songs.isNotEmpty()) {
+            cache[categoryId] = Entry(page, System.currentTimeMillis())
         }
     }
 }
@@ -192,6 +199,7 @@ fun AddBhajanSheet(
     onDismiss: () -> Unit
 ) {
     val s = LocalAppStrings.current
+    val currentIsHindi by rememberUpdatedState(s.isHindi)
     val scale = LocalFontScale.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -202,6 +210,9 @@ fun AddBhajanSheet(
     var selectedCategoryId by remember { mutableStateOf<String?>(DISCOVER_CATEGORIES.first().id) }
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var continuationToken by remember { mutableStateOf<String?>(null) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var activeQueryText by remember { mutableStateOf("") }
     var searchError by remember { mutableStateOf<String?>(null) }
     var clipboardIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -214,7 +225,12 @@ fun AddBhajanSheet(
     }
     var previewSong by remember { mutableStateOf<Song?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
+    var previewBuffering by remember { mutableStateOf(false) }
     var previewPlaying by remember { mutableStateOf(false) }
+    var previewPositionMs by remember { mutableLongStateOf(0L) }
+    var previewDurationMs by remember { mutableLongStateOf(0L) }
+    var isSeekingPreview by remember { mutableStateOf(false) }
+    var previewSeekTargetMs by remember { mutableLongStateOf(0L) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var previewToken by remember { mutableIntStateOf(0) }
 
@@ -225,16 +241,23 @@ fun AddBhajanSheet(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                previewBuffering = (playbackState == Player.STATE_BUFFERING)
+                if (playbackState == Player.STATE_BUFFERING) android.util.Log.d("BhajanPreview", "STATE_BUFFERING")
                 if (playbackState == Player.STATE_ENDED) {
                     previewPlaying = false
+                    previewBuffering = false
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                android.util.Log.w("BhajanPreview", "Preview error: ${error.errorCodeName}")
                 previewPlaying = false
                 previewLoading = false
+                previewBuffering = false
+                previewPositionMs = 0L
+                previewDurationMs = 0L
                 previewSong = null
-                searchError = if (s.isHindi) {
+                searchError = if (currentIsHindi) {
                     "प्रीव्यू चलाने में दिक्कत आई। इंटरनेट जांचें या फिर कोशिश करें।"
                 } else {
                     "Preview playback failed. Check internet or try again."
@@ -246,6 +269,19 @@ fun AddBhajanSheet(
             previewJob?.cancel()
             previewPlayer.removeListener(listener)
             previewPlayer.release()
+        }
+    }
+
+    LaunchedEffect(previewSong?.id, previewPlaying, previewLoading) {
+        while (previewSong != null && !previewLoading) {
+            if (!isSeekingPreview) {
+                previewPositionMs = previewPlayer.currentPosition.coerceAtLeast(0L)
+            }
+            val dur = previewPlayer.duration
+            if (dur > 0L) {
+                previewDurationMs = dur
+            }
+            delay(350L)
         }
     }
 
@@ -268,12 +304,16 @@ fun AddBhajanSheet(
         previewPlayer.clearMediaItems()
         previewSong = null
         previewLoading = false
+        previewBuffering = false
         previewPlaying = false
+        previewPositionMs = 0L
+        previewDurationMs = 0L
+        isSeekingPreview = false
     }
 
     fun togglePreview(song: Song) {
         if (previewSong?.id == song.id) {
-            if (previewLoading) {
+            if (previewLoading || previewBuffering) {
                 stopPreview()
                 return
             }
@@ -307,6 +347,7 @@ fun AddBhajanSheet(
                     stopPreview()
                     return@launch
                 }
+                android.util.Log.i("BhajanPreview", "Previewing ${song.id} via ${resolved.client} (${resolved.format})")
                 startPreviewPlayback(previewPlayer, resolved.url, resolved.userAgent)
             } catch (e: CancellationException) {
                 throw e
@@ -328,6 +369,8 @@ fun AddBhajanSheet(
         onClearError()
         searchError = null
         results = emptyList()
+        continuationToken = null
+        loadingMore = false
         searching = true
         selectedCategoryId = null
         lastRequestedAction = "ids" to ids.joinToString(",")
@@ -369,11 +412,14 @@ fun AddBhajanSheet(
         selectedCategoryId = categoryId
         lastRequestedAction = q to categoryId
 
+        activeQueryText = q
         if (categoryId != null && useCache) {
             val cached = DiscoverFeedCache.get(categoryId)
-            if (!cached.isNullOrEmpty()) {
+            if (cached != null && cached.songs.isNotEmpty()) {
                 searchToken++
-                results = cached
+                results = cached.songs
+                continuationToken = cached.continuation
+                loadingMore = false
                 searching = false
                 return
             }
@@ -381,14 +427,18 @@ fun AddBhajanSheet(
 
         val token = ++searchToken
         results = emptyList()
+        continuationToken = null
+        loadingMore = false
         searching = true
         searchJob = scope.launch {
             try {
-                val found = YouTubeExtractor.searchYouTubeVideos(q).distinctBy { it.id }
+                val page = YouTubeExtractor.searchYouTubePage(q, continuation = null)
+                val found = page.songs.distinctBy { it.id }
                 if (token != searchToken) return@launch
                 results = found
+                continuationToken = page.continuation
                 if (categoryId != null && found.isNotEmpty()) {
-                    DiscoverFeedCache.put(categoryId, found)
+                    DiscoverFeedCache.put(categoryId, page.copy(songs = found))
                 }
                 if (found.isEmpty()) {
                     searchError = s.noResultsHint
@@ -412,7 +462,7 @@ fun AddBhajanSheet(
             val first = DISCOVER_CATEGORIES.first()
             runSearch(first.searchQuery, categoryId = first.id, useCache = false)
         } else if (last.first == "ids" && !last.second.isNullOrBlank()) {
-            fetchPreviewsForIds(last.second!!.split(",").filter { it.isNotBlank() })
+            fetchPreviewsForIds(last.second.orEmpty().split(",").filter { it.isNotBlank() })
         } else {
             runSearch(last.first, categoryId = last.second, useCache = false)
         }
@@ -429,6 +479,37 @@ fun AddBhajanSheet(
             if (!spoken.isNullOrEmpty()) {
                 query = spoken
                 runSearch(spoken, categoryId = null, useCache = false)
+            }
+        }
+    }
+
+    fun loadMoreResults() {
+        val nextTok = continuationToken ?: return
+        if (loadingMore || searching) return
+        val token = searchToken
+        val catId = selectedCategoryId
+        val q = activeQueryText
+        loadingMore = true
+        scope.launch {
+            try {
+                val page = YouTubeExtractor.searchYouTubePage(q, continuation = nextTok)
+                if (token != searchToken) return@launch
+                val merged = (results + page.songs).distinctBy { it.id }
+                results = merged
+                continuationToken = if (page.songs.isNotEmpty()) page.continuation else null
+                if (catId != null && merged.isNotEmpty()) {
+                    DiscoverFeedCache.put(catId, YouTubeExtractor.YouTubeSearchPage(merged, continuationToken))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (token == searchToken) {
+                    continuationToken = null
+                }
+            } finally {
+                if (token == searchToken) {
+                    loadingMore = false
+                }
             }
         }
     }
@@ -814,7 +895,7 @@ fun AddBhajanSheet(
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Text(
-                                    text = searchError!!,
+                                    text = searchError.orEmpty(),
                                     color = TextPrimary,
                                     fontSize = (15 * scale).sp,
                                     textAlign = TextAlign.Center,
@@ -866,7 +947,7 @@ fun AddBhajanSheet(
                                 isSaved = isSaved,
                                 progressPct = pct,
                                 isPreviewing = isThisPreview,
-                                isPreviewLoading = isThisPreview && previewLoading,
+                                isPreviewLoading = isThisPreview && (previewLoading || previewBuffering),
                                 isPreviewPlaying = isThisPreview && previewPlaying,
                                 scale = scale,
                                 saveLabel = s.saveOffline,
@@ -878,6 +959,40 @@ fun AddBhajanSheet(
                                     }
                                 }
                             )
+                        }
+
+                        if (!continuationToken.isNullOrBlank() && results.isNotEmpty()) {
+                            item(key = "load_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (loadingMore) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(26.dp),
+                                            strokeWidth = 2.5.dp,
+                                            color = SaffronPrimary
+                                        )
+                                    } else {
+                                        Surface(
+                                            onClick = { loadMoreResults() },
+                                            shape = RoundedCornerShape(50),
+                                            color = Color(0xFFF2F2F2),
+                                            border = BorderStroke(1.dp, Color(0xFFDADADA))
+                                        ) {
+                                            Text(
+                                                text = if (s.isHindi) "और भजन देखें" else "Load more videos",
+                                                color = TextPrimary,
+                                                fontSize = (13.5f * scale).sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -896,79 +1011,147 @@ fun AddBhajanSheet(
                                 Brush.horizontalGradient(listOf(MaroonCardStart, MaroonCardEnd))
                             )
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            AsyncImage(
-                                model = activePreview.thumbnailUrl,
-                                contentDescription = activePreview.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(BadgeGoldBg)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = activePreview.title,
-                                    color = Color.White,
-                                    fontSize = (13.5f * scale).sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = when {
-                                        previewLoading -> if (s.isHindi) "लोड हो रहा है..." else "Loading preview..."
-                                        previewPlaying -> if (s.isHindi) "प्रीव्यू चल रहा है" else "Playing preview"
-                                        else -> if (s.isHindi) "रुका हुआ" else "Paused"
+                        val effectiveDurationMs = if (previewDurationMs > 0L) {
+                            previewDurationMs
+                        } else {
+                            (activePreview.durationSeconds * 1000L).coerceAtLeast(1L)
+                        }
+                        val shownPosMs = if (isSeekingPreview) previewSeekTargetMs else previewPositionMs
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Top slim interactive scrubber so Mom can skip long intros
+                            if (!previewLoading && effectiveDurationMs > 1L) {
+                                Slider(
+                                    value = (shownPosMs.coerceIn(0L, effectiveDurationMs)).toFloat(),
+                                    onValueChange = {
+                                        isSeekingPreview = true
+                                        previewSeekTargetMs = it.toLong()
                                     },
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    fontSize = (11.5f * scale).sp,
-                                    maxLines = 1
+                                    onValueChangeFinished = {
+                                        previewPlayer.seekTo(previewSeekTargetMs)
+                                        previewPositionMs = previewSeekTargetMs
+                                        isSeekingPreview = false
+                                    },
+                                    valueRange = 0f..effectiveDurationMs.toFloat(),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color(0xFFFCD34D),
+                                        activeTrackColor = SaffronPrimary,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(22.dp)
+                                        .padding(horizontal = 8.dp)
                                 )
                             }
-                            IconButton(
-                                onClick = { togglePreview(activePreview) },
+                            Row(
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (previewLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color.White
+                                AsyncImage(
+                                    model = activePreview.thumbnailUrl,
+                                    contentDescription = activePreview.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(BadgeGoldBg)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activePreview.title,
+                                        color = Color.White,
+                                        fontSize = (13 * scale).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                } else {
-                                    Icon(
-                                        imageVector = if (previewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play/Pause preview",
-                                        tint = Color.White
+                                    Text(
+                                        text = when {
+                                            previewLoading -> if (s.isHindi) "लोड हो रहा है..." else "Loading preview..."
+                                            previewBuffering -> if (s.isHindi) "बफर हो रहा है..." else "Buffering..."
+                                            effectiveDurationMs > 1000L ->
+                                                "${formatDurationSec(shownPosMs / 1000L)} / ${formatDurationSec(effectiveDurationMs / 1000L)}"
+                                            previewPlaying -> if (s.isHindi) "प्रीव्यू चल रहा है" else "Playing preview"
+                                            else -> if (s.isHindi) "रुका हुआ" else "Paused"
+                                        },
+                                        color = Color.White.copy(alpha = 0.80f),
+                                        fontSize = (11.5f * scale).sp,
+                                        maxLines = 1
                                     )
                                 }
-                            }
-                            if (!previewSaved && previewPct == null) {
-                                Button(
-                                    onClick = { onDownloadSong(activePreview) },
-                                    shape = RoundedCornerShape(50),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                                IconButton(
+                                    onClick = {
+                                        val target = (previewPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                        previewPlayer.seekTo(target)
+                                        previewPositionMs = target
+                                    },
+                                    enabled = !previewLoading,
+                                    modifier = Modifier.size(34.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(s.saveOffline, fontSize = (12 * scale).sp, fontWeight = FontWeight.Bold)
+                                    Icon(
+                                        imageVector = Icons.Rounded.Replay10,
+                                        contentDescription = "-10s",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                            } else if (previewSaved) {
-                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(22.dp))
-                            }
-                            IconButton(onClick = { stopPreview() }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close preview", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                IconButton(
+                                    onClick = { togglePreview(activePreview) },
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.18f))
+                                ) {
+                                    if (previewLoading || previewBuffering) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (previewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play/Pause preview",
+                                            tint = Color.White
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val target = (previewPlayer.currentPosition + 10_000L).coerceAtMost(effectiveDurationMs)
+                                        previewPlayer.seekTo(target)
+                                        previewPositionMs = target
+                                    },
+                                    enabled = !previewLoading,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Forward10,
+                                        contentDescription = "+10s",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                if (!previewSaved && previewPct == null) {
+                                    Button(
+                                        onClick = { onDownloadSong(activePreview) },
+                                        shape = RoundedCornerShape(50),
+                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary)
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Text(s.saveOffline, fontSize = (11.5f * scale).sp, fontWeight = FontWeight.Bold)
+                                    }
+                                } else if (previewSaved) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(22.dp))
+                                }
+                                IconButton(onClick = { stopPreview() }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close preview", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -1339,11 +1522,12 @@ private fun ShimmerBhajanCard() {
 private fun buildDataSaverPreviewPlayer(context: android.content.Context): ExoPlayer {
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            /* minBufferMs = */ 5_000,
-            /* maxBufferMs = */ 12_000,
-            /* bufferForPlaybackMs = */ 1_500,
-            /* bufferForPlaybackAfterRebufferMs = */ 2_500
+            /* minBufferMs = */ 10_000,
+            /* maxBufferMs = */ 18_000,
+            /* bufferForPlaybackMs = */ 2_500,
+            /* bufferForPlaybackAfterRebufferMs = */ 4_000
         )
+        .setPrioritizeTimeOverSizeThresholds(true)
         .build()
     return ExoPlayer.Builder(context)
         .setLoadControl(loadControl)
